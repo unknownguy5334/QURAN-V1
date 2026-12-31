@@ -591,7 +591,7 @@ test('Quote/delimiter invariant distinguishes canonical cross-verse quotes from 
   assert.ok(corruptedReport.quoteAudit?.syntheticUnpairedRefs.includes('36:59'));
 });
 
-test('Default fade/fade-only transitions hold verses continuously with zero dip-to-black gaps', () => {
+test('Default fade/fade-only transitions hold verses continuously and crossfade smoothly with zero dip-to-black', () => {
   const timings = buildAnimatedOverlayTimings(
     [
       { id: 'a', surah: 23, ayah: 115, start: 0.5, end: 3.0, arabic: 'a', english: 'a' },
@@ -606,9 +606,9 @@ test('Default fade/fade-only transitions hold verses continuously with zero dip-
   assert.ok(timings[0].inEnd - timings[0].inStart > 0 && timings[0].inEnd - timings[0].inStart <= 0.081);
   assert.equal(timings[0].end, 5.0);
   assert.equal(timings[0].outStart, 5.0);
-  assert.equal(timings[0].outEnd, 5.0);
+  assert.ok(timings[0].outEnd > 5.0 && timings[0].outEnd <= 5.32);
   assert.equal(timings[1].inStart, 5.0);
-  assert.equal(timings[1].inEnd, 5.0);
+  assert.equal(timings[1].inEnd, timings[0].outEnd);
   assert.equal(timings[1].end, 11.0);
   assert.equal(timings[1].outStart, 11.0);
   assert.equal(timings[1].outEnd, 11.0);

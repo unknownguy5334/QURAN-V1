@@ -234,14 +234,14 @@ test('buildAnimatedOverlayTimings enforces zero pre-roll, immediate onset, full 
   assert.equal(timings[1].transitionOutType, 'switch');
   assert.equal(timings[2].transitionInType, 'switch');
 
-  // Switch between 0 and 1 occurs crisply at 5.040 with zero overlap double-draw and zero blank frame.
+  // Switch between 0 and 1 performs a symmetric smooth crossfade starting exactly at 5.040.
   assert.equal(timings[0].outStart, timings[1].inStart);
-  assert.equal(timings[0].outEnd, timings[1].inStart);
-  assert.equal(timings[1].inEnd, timings[1].inStart);
-  // Switch between 1 and 2 holds verse 2 until 12.000 and cuts crisply with zero blank frame.
+  assert.ok(timings[0].outEnd > timings[1].inStart);
+  assert.equal(timings[0].outEnd, timings[1].inEnd);
+  // Switch between 1 and 2 holds verse 2 until 12.000 then smoothly crossfades into verse 3.
   assert.equal(timings[1].outStart, timings[2].inStart);
-  assert.equal(timings[1].outEnd, timings[2].inStart);
-  assert.equal(timings[2].inEnd, timings[2].inStart);
+  assert.ok(timings[1].outEnd > timings[2].inStart);
+  assert.equal(timings[1].outEnd, timings[2].inEnd);
 
   // Initial entrance ramp stays crisp (<= 0.08s), final verse holds cleanly to duration 16.0.
   assert.equal(timings[0].inStart, 1.0);
@@ -253,7 +253,8 @@ test('buildAnimatedOverlayTimings enforces zero pre-roll, immediate onset, full 
     const t = timings[i];
     assert.ok(t.inStart >= t.start && t.inStart <= t.inEnd && t.inEnd <= t.outStart && t.outStart <= t.outEnd && t.outEnd <= 16.0);
     if (i < timings.length - 1) {
-      assert.equal(t.outEnd, timings[i + 1].inStart, 'Adjacent overlays must hand off seamlessly with zero gap or overlap');
+      assert.equal(t.outStart, timings[i + 1].inStart, 'Previous verse must hold full opacity until next verse starts');
+      assert.equal(t.outEnd, timings[i + 1].inEnd, 'Crossfade must finish symmetrically with zero gap or triple overlap');
     }
   }
 
@@ -289,14 +290,14 @@ test('smooth-motion preserves smoothstep/cosine curves during crisp silence entr
   assert.equal(timings.length, 2);
   const t0 = timings[0];
   const t1 = timings[1];
-  // Segment 0 enters at 1.000 with crisp <= 0.08s ramp, switches seamlessly at 4.000
+  // Segment 0 enters at 1.000 with crisp <= 0.08s ramp, holds to 4.000, then crossfades smoothly into segment 1
   assert.equal(t0.inStart, 1.0);
   assert.ok(t0.inEnd - t0.inStart > 0 && t0.inEnd - t0.inStart <= 0.08);
   assert.equal(t0.outStart, 4.0);
-  assert.equal(t0.outEnd, 4.0);
-  // Segment 1 switches cleanly at 4.000 and holds cleanly to duration 10.000
+  assert.ok(t0.outEnd > 4.0 && t0.outEnd <= 4.32);
+  // Segment 1 begins entering at exact onset 4.000 symmetrically and holds cleanly to duration 10.000
   assert.equal(t1.inStart, 4.0);
-  assert.equal(t1.inEnd, 4.0);
+  assert.equal(t1.inEnd, t0.outEnd);
   assert.equal(t1.outStart, 10.0);
   assert.equal(t1.outEnd, 10.0);
 

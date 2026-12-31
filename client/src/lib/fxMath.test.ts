@@ -173,11 +173,11 @@ test('Smooth Motion animation enforces zero pre-roll, immediate onset, full end 
   // First segment enters from silence with crisp ramp (<= 0.08s), never pre-rolls before start
   assert.equal(timings[0].inStart, 0.5);
   assert.ok(timings[0].inEnd - timings[0].inStart > 0 && timings[0].inEnd - timings[0].inStart <= 0.08);
-  // Continuous switch holds full opacity through 2.500 and switches without overlap or blank frames
+  // Continuous switch holds full opacity through 2.500 and crossfades smoothly with zero blank frames
   assert.equal(timings[0].outStart, 2.5);
-  assert.equal(timings[0].outEnd, 2.5);
+  assert.ok(timings[0].outEnd > 2.5 && timings[0].outEnd <= 2.82);
   assert.equal(timings[1].inStart, 2.5);
-  assert.equal(timings[1].inEnd, 2.5);
+  assert.equal(timings[1].inEnd, timings[0].outEnd);
   // Final segment holds cleanly on screen until video end (6.000)
   assert.equal(timings[1].outStart, 6.0);
   assert.equal(timings[1].outEnd, 6.0);
@@ -204,6 +204,7 @@ test('Smooth Motion animation enforces zero pre-roll, immediate onset, full end 
   assert.equal(holdMid.translateY, 0);
   assert.equal(holdMid.phase, 'visible');
 
+  // At exact onset 2.500 old is still 1.0 and new begins fading in from 0.0
   const switchFrameOld = evaluateOverlayAnimationFrame({
     timeSec: 2.5,
     timing: timings[0],
@@ -218,6 +219,25 @@ test('Smooth Motion animation enforces zero pre-roll, immediate onset, full end 
     exitAnimation: 'mirror',
     motionPx: 12,
   });
-  assert.equal(switchFrameOld.opacity, 0);
-  assert.equal(switchFrameNew.opacity, 1);
+  assert.equal(switchFrameOld.opacity, 1);
+  assert.equal(switchFrameNew.opacity, 0);
+
+  // At midpoint of crossfade both are 0.5 (smoothstep sum = 1.0, never black)
+  const midT = (timings[0].outStart + timings[0].outEnd) / 2;
+  const midOld = evaluateOverlayAnimationFrame({
+    timeSec: midT,
+    timing: timings[0],
+    animationType: 'smooth-motion',
+    exitAnimation: 'mirror',
+    motionPx: 12,
+  });
+  const midNew = evaluateOverlayAnimationFrame({
+    timeSec: midT,
+    timing: timings[1],
+    animationType: 'smooth-motion',
+    exitAnimation: 'mirror',
+    motionPx: 12,
+  });
+  assert.ok(Math.abs(midOld.opacity - 0.5) < 1e-6);
+  assert.ok(Math.abs(midNew.opacity - 0.5) < 1e-6);
 });

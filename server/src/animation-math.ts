@@ -156,6 +156,8 @@ export function buildAnimatedOverlayTimings<T extends TimingSegmentInput>(
     transitionOutType: 'silence',
   }));
 
+  const allowCrossfade = exitAnimation !== 'instant';
+
   for (let i = 0; i < count; i++) {
     const cur = timings[i];
     const curDur = Math.max(0.12, cur.end - cur.start);
@@ -168,22 +170,31 @@ export function buildAnimatedOverlayTimings<T extends TimingSegmentInput>(
     cur.transitionOutType = seamlessOut ? 'switch' : 'silence';
 
     // 1. Caption MUST NEVER appear before its first word starts (inStart >= start).
-    // 2. Continuous switches hand off instantaneously at switch boundary (inEnd === inStart)
-    //    so there is never a dip-to-black frame between verses.
-    // 3. Entry from initial silence uses a crisp ramp (<= 80ms).
+    // 2. Entry from initial silence uses a crisp ramp (<= 80ms) for immediate legibility.
+    // 3. On continuous switches, crossfade smoothly over [switchTime, switchTime + xfadeDur]
+    //    so the new verse begins at its exact acoustic onset while the old verse gently fades/glides out
+    //    with zero dip-to-black and zero hard instant cut.
     cur.inStart = cur.start;
-    if (seamlessIn) {
-      cur.inEnd = cur.inStart;
+    if (i === 0 || !seamlessIn) {
+      const crispInDur = Math.min(0.08, safeTransition * 0.25, curDur * 0.20);
+      cur.inEnd = Math.min(cur.end, cur.inStart + crispInDur);
+    } else if (prev && allowCrossfade) {
+      const prevDur = Math.max(0.12, prev.end - prev.start);
+      const xfadeDur = Math.min(0.32, safeTransition * 0.90, prevDur * 0.35, curDur * 0.35);
+      cur.inEnd = xfadeDur >= 0.04 ? Math.min(cur.end, cur.inStart + xfadeDur) : cur.inStart;
     } else {
       const crispInDur = Math.min(0.08, safeTransition * 0.25, curDur * 0.20);
       cur.inEnd = Math.min(cur.end, cur.inStart + crispInDur);
     }
 
-    // 4. Caption remains 100% opaque right up to the next verse's start (or video end)
-    //    with zero overlap double-draw and zero blank black screen.
+    // 4. Caption remains 100% opaque right up to the next verse's start (or video end).
     cur.outStart = cur.end;
-    if (exitAnimation === 'instant' || seamlessOut) {
+    if (exitAnimation === 'instant') {
       cur.outEnd = cur.end;
+    } else if (seamlessOut && next) {
+      const nextDur = Math.max(0.12, next.end - next.start);
+      const xfadeDur = Math.min(0.32, safeTransition * 0.90, curDur * 0.35, nextDur * 0.35);
+      cur.outEnd = xfadeDur >= 0.04 ? Math.min(duration, next.start + xfadeDur) : cur.end;
     } else {
       const nextCeil = next ? next.start : duration;
       const availablePause = Math.max(0, nextCeil - cur.end);
@@ -194,7 +205,9 @@ export function buildAnimatedOverlayTimings<T extends TimingSegmentInput>(
     }
   }
 
-  // Final rounding and strict monotonic non-overlap enforcement across every adjacent pair.
+  // Final rounding and strict monotonicity across every adjacent pair:
+  // - Never allow a verse's exit to overlap a third verse (cur.outEnd <= next.inEnd <= next.outStart).
+  // - In instant-exit mode, keep strictly non-overlapping (cur.outEnd <= next.inStart).
   const finalized = timings.map((item) => {
     const start = Number(Math.max(0, Math.min(duration, item.start)).toFixed(3));
     const end = Number(Math.max(start, Math.min(duration, item.end)).toFixed(3));
@@ -208,21 +221,32 @@ export function buildAnimatedOverlayTimings<T extends TimingSegmentInput>(
   for (let i = 0; i < finalized.length - 1; i++) {
     const cur = finalized[i];
     const next = finalized[i + 1];
-    if (cur.outEnd > next.inStart) {
+    if (!allowCrossfade) {
+      if (cur.outEnd > next.inStart) {
+        cur.outEnd = Number(Math.max(cur.inStart, next.inStart).toFixed(3));
+        if (cur.outStart > cur.outEnd) {
+          cur.outStart = cur.outEnd;
+        }
+        if (cur.end > cur.outStart) {
+          cur.end = cur.outStart;
+        }
+        if (cur.inEnd > cur.outStart) {
+          cur.inEnd = cur.outStart;
+        }
+      }
+      if (cur.transitionOutType === 'switch' && next.transitionInType === 'switch') {
+        cur.outEnd = next.inStart;
+        cur.outStart = Math.min(cur.outStart, cur.outEnd);
+      }
+    } else if (cur.transitionOutType === 'switch' && next.transitionInType === 'switch') {
+      // Lock symmetric crossfade to [next.inStart, next.inEnd] with zero gap and no triple overlap.
+      const maxOverlapEnd = Math.min(duration, next.inEnd, next.outStart);
+      cur.outStart = next.inStart;
+      cur.outEnd = Number(Math.max(cur.outStart, maxOverlapEnd).toFixed(3));
+      next.inEnd = cur.outEnd;
+    } else if (cur.outEnd > next.inStart) {
       cur.outEnd = Number(Math.max(cur.inStart, next.inStart).toFixed(3));
-      if (cur.outStart > cur.outEnd) {
-        cur.outStart = cur.outEnd;
-      }
-      if (cur.end > cur.outStart) {
-        cur.end = cur.outStart;
-      }
-      if (cur.inEnd > cur.outStart) {
-        cur.inEnd = cur.outStart;
-      }
-    }
-    if (cur.transitionOutType === 'switch' && next.transitionInType === 'switch') {
-      cur.outEnd = next.inStart;
-      cur.outStart = Math.min(cur.outStart, cur.outEnd);
+      if (cur.outStart > cur.outEnd) cur.outStart = cur.outEnd;
     }
   }
 
