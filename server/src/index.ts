@@ -369,6 +369,10 @@ async function finalizeProjectAfterRecognition(id: string) {
       durationSec: duration,
       speechIntervals,
       signal,
+      onProgress: (msg) => {
+        addLog(project, msg);
+        void persist(project).catch(() => {});
+      },
     });
     await fs.writeFile(path.join(dir, 'mfa-cross-validation.json'), JSON.stringify(cvReport, null, 2), 'utf8').catch(() => {});
 
@@ -460,7 +464,12 @@ async function finalizeProjectAfterRecognition(id: string) {
     );
     await persist(project);
   } catch (error) {
-    const rawMessage = error instanceof Error ? error.message : String(error);
+    const baseMessage = error instanceof Error ? error.message : String(error);
+    const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined;
+    const causeDetail = cause instanceof Error
+      ? `${(cause as NodeJS.ErrnoException).code ? `[${(cause as NodeJS.ErrnoException).code}] ` : ''}${cause.message}`
+      : cause ? String(cause) : '';
+    const rawMessage = causeDetail ? `${baseMessage} (cause: ${causeDetail})` : baseMessage;
     if (signal.aborted || rawMessage.toLowerCase().includes('cancel')) {
       project.status = 'cancelled'; project.stage = 'Cancelled'; project.error = 'Processing was cancelled.';
       addLog(project, 'Processing cancelled.');

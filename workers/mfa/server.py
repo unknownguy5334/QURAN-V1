@@ -9,20 +9,25 @@ from __future__ import annotations
 
 import base64
 from collections import OrderedDict
+import faulthandler
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 import os
 from pathlib import Path
+import resource
 import shutil
 import sys
 import tempfile
 import threading
 import time
+import traceback
 from typing import Any, Dict, List, Optional, Tuple
 import wave
 import zipfile
+
+faulthandler.enable(file=sys.stderr, all_threads=True)
 
 import numpy as np
 
@@ -171,6 +176,30 @@ class MfaQuranEngine:
         self.load_sec = round(time.monotonic() - t0, 3)
         self.lock = threading.Lock()
         self._cmvn_cache: OrderedDict[Tuple[str, int, int], Any] = OrderedDict()
+        self._pcm_cache: OrderedDict[Tuple[str, int, int], Tuple[np.ndarray, int, float]] = OrderedDict()
+
+    @staticmethod
+    def _rss_mb() -> float:
+        try:
+            # On Linux ru_maxrss is in KiB
+            return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+        except Exception:
+            return 0.0
+
+    def _get_wav_pcm(self, wav_path: str) -> Tuple[np.ndarray, int, float]:
+        try:
+            st = os.stat(wav_path)
+            cache_key = (wav_path, int(st.st_mtime_ns), int(st.st_size))
+            if cache_key in self._pcm_cache:
+                self._pcm_cache.move_to_end(cache_key)
+                return self._pcm_cache[cache_key]
+            loaded = read_wav_pcm16_mono(wav_path)
+            self._pcm_cache[cache_key] = loaded
+            while len(self._pcm_cache) > 2:
+                self._pcm_cache.popitem(last=False)
+            return loaded
+        except Exception:
+            return read_wav_pcm16_mono(wav_path)
 
     def _get_wav_cmvn(self, wav_path: str, duration: float) -> Any:
         try:
@@ -179,15 +208,21 @@ class MfaQuranEngine:
             if cache_key in self._cmvn_cache:
                 self._cmvn_cache.move_to_end(cache_key)
                 return self._cmvn_cache[cache_key]
+            t0 = time.monotonic()
             full_seg = kalpy.utterance.Segment(wav_path, 0.0, max(0.2, duration), 0)
             full_utt = kalpy.utterance.Utterance(full_seg, "")
             full_utt.generate_mfccs(self.am.mfcc_computer)
             cmvn = kalpy.feat.cmvn.CmvnComputer().compute_cmvn_from_features([full_utt.mfccs])
             self._cmvn_cache[cache_key] = cmvn
-            while len(self._cmvn_cache) > 8:
+            while len(self._cmvn_cache) > 4:
                 self._cmvn_cache.popitem(last=False)
+            print(
+                f"[MFA Worker] Computed global CMVN for {duration:.2f}s WAV in {(time.monotonic() - t0)*1000:.0f}ms (rss={self._rss_mb()}MB)",
+                flush=True,
+            )
             return cmvn
-        except Exception:
+        except Exception as err:
+            print(f"[MFA Worker] Global CMVN failed ({err}); continuing without global CMVN", file=sys.stderr, flush=True)
             return None
 
     def align_request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -198,11 +233,11 @@ class MfaQuranEngine:
 
         with tempfile.TemporaryDirectory(prefix="mfa_req_") as req_tmp:
             wav_path = self._resolve_wav_path(payload, req_tmp)
-            pcm, sample_rate, wav_duration = read_wav_pcm16_mono(wav_path)
-            if sample_rate != 16000:
-                raise ValueError(f"Audio must be 16000 Hz mono WAV (received {sample_rate} Hz).")
 
             with self.lock:
+                pcm, sample_rate, wav_duration = self._get_wav_pcm(wav_path)
+                if sample_rate != 16000:
+                    raise ValueError(f"Audio must be 16000 Hz mono WAV (received {sample_rate} Hz).")
                 global_cmvn = self._get_wav_cmvn(wav_path, wav_duration)
 
                 results: List[Dict[str, Any]] = []
@@ -242,11 +277,22 @@ class MfaQuranEngine:
                         raise ValueError(f"Utterance '{utt_id}' produced zero mappable words.")
 
                     transcript = " ".join(dict_tokens)
+                    print(
+                        f"[MFA Worker] Aligning '{utt_id}' ({idx + 1}/{len(utterances_in)}): "
+                        f"{start_sec:.2f}s->{end_sec:.2f}s ({end_sec - start_sec:.2f}s), "
+                        f"{len(dict_tokens)} dict words, rss={self._rss_mb()}MB",
+                        flush=True,
+                    )
                     t_utt0 = time.monotonic()
                     ctm, beam_used = self._align_single_utterance(
-                        wav_path, start_sec, end_sec, transcript, global_cmvn
+                        utt_id, wav_path, start_sec, end_sec, transcript, global_cmvn
                     )
                     elapsed_ms = round((time.monotonic() - t_utt0) * 1000.0, 1)
+                    print(
+                        f"[MFA Worker] Aligned '{utt_id}' in {elapsed_ms:.0f}ms "
+                        f"(beam={beam_used}, rss={self._rss_mb()}MB)",
+                        flush=True,
+                    )
 
                     word_intervals = [w for w in ctm.word_intervals if w.label not in ("<eps>", "")]
                     silences = [
@@ -396,6 +442,7 @@ class MfaQuranEngine:
 
     def _align_single_utterance(
         self,
+        utt_id: str,
         wav_path: str,
         start_sec: float,
         end_sec: float,
@@ -404,17 +451,28 @@ class MfaQuranEngine:
     ) -> Tuple[Any, str]:
         seg = kalpy.utterance.Segment(wav_path, start_sec, end_sec, 0)
         utt = kalpy.utterance.Utterance(seg, transcript)
+        t0 = time.monotonic()
         try:
             ctm = self.aligner_primary.align_utterance(utt, cmvn=global_cmvn)
             return ctm, "beam40"
-        except AlignerError:
-            pass
+        except AlignerError as err:
+            print(
+                f"[MFA Worker] '{utt_id}' beam40 failed after {(time.monotonic()-t0)*1000:.0f}ms ({err}); retrying beam120",
+                file=sys.stderr,
+                flush=True,
+            )
         # Retry with rescue beam (120 / 400) and utterance-local CMVN fallback if needed
+        t1 = time.monotonic()
         try:
             utt_r = kalpy.utterance.Utterance(kalpy.utterance.Segment(wav_path, start_sec, end_sec, 0), transcript)
             ctm = self.aligner_rescue.align_utterance(utt_r, cmvn=global_cmvn)
             return ctm, "beam120"
-        except AlignerError:
+        except AlignerError as err:
+            print(
+                f"[MFA Worker] '{utt_id}' beam120 failed after {(time.monotonic()-t1)*1000:.0f}ms ({err}); retrying beam120-local-cmvn",
+                file=sys.stderr,
+                flush=True,
+            )
             utt_local = kalpy.utterance.Utterance(kalpy.utterance.Segment(wav_path, start_sec, end_sec, 0), transcript)
             ctm = self.aligner_rescue.align_utterance(utt_local, cmvn=None)
             return ctm, "beam120-local-cmvn"
@@ -505,16 +563,24 @@ def make_handler(engine: MfaQuranEngine):
             except ValueError as err:
                 self._send_json(400, {"error": str(err)})
             except Exception as err:
+                print(f"[MFA Worker] /align error: {err}", file=sys.stderr, flush=True)
+                traceback.print_exc(file=sys.stderr)
+                sys.stderr.flush()
                 self._send_json(500, {"error": f"MFA alignment failed: {err}"})
 
     return Handler
 
 
 def main() -> None:
-    print(f"[MFA Worker] Loading Quran-Lab/mfa-quran-hafs from {MODEL_DIR}...", flush=True)
+    print(
+        f"[MFA Worker] pid={os.getpid()} loading Quran-Lab/mfa-quran-hafs from {MODEL_DIR} "
+        f"(OMP={os.environ.get('OMP_NUM_THREADS', 'default')}, OPENBLAS={os.environ.get('OPENBLAS_NUM_THREADS', 'default')})...",
+        flush=True,
+    )
     engine = MfaQuranEngine(MODEL_DIR)
     print(
-        f"[MFA Worker] Ready in {engine.load_sec}s ({len(engine.mapper.exact_keys)} dict words, {engine.phone_count} phones) on http://{HOST}:{PORT}",
+        f"[MFA Worker] Ready in {engine.load_sec}s ({len(engine.mapper.exact_keys)} dict words, "
+        f"{engine.phone_count} phones, rss={engine._rss_mb()}MB) on http://{HOST}:{PORT}",
         flush=True,
     )
     server = ThreadingHTTPServer((HOST, PORT), make_handler(engine))

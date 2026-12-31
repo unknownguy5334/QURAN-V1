@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { PROJECT_DIR, ROOT } from './config.js';
 
@@ -69,7 +70,7 @@ export interface MfaHealthStatus {
 
 const LOCAL_HOST = '127.0.0.1';
 const LOCAL_PORT = 3001;
-const LOCAL_URL = `http://${LOCAL_HOST}:${LOCAL_PORT}`;
+const PER_UTTERANCE_TIMEOUT_MS = 180_000;
 const WORKER_SCRIPT = path.join(ROOT, 'workers', 'mfa', 'server.py');
 const SYSTEM_PYTHON = '/opt/mfa-env/bin/python';
 const SYSTEM_MODEL_DIR = '/opt/mfa-models/quran-hafs';
@@ -104,7 +105,99 @@ try {
 let workerChild: ChildProcess | null = null;
 let startPromise: Promise<void> | null = null;
 let lastWorkerError = '';
+let lastWorkerExitInfo = '';
 let shuttingDown = false;
+
+function localHttpRequest(options: {
+  method: 'GET' | 'POST';
+  path: string;
+  body?: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
+}): Promise<{ statusCode: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const payload = options.body ? Buffer.from(options.body, 'utf8') : null;
+    let settled = false;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (options.signal) {
+        options.signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const req = http.request(
+      {
+        hostname: LOCAL_HOST,
+        port: LOCAL_PORT,
+        path: options.path,
+        method: options.method,
+        agent: false,
+        headers: payload
+          ? {
+              'Content-Type': 'application/json',
+              'Content-Length': String(payload.length),
+              Connection: 'close',
+            }
+          : { Connection: 'close' },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))));
+        res.on('end', () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve({
+            statusCode: res.statusCode || 500,
+            body: Buffer.concat(chunks).toString('utf8'),
+          });
+        });
+      },
+    );
+
+    const onAbort = () => {
+      req.destroy(new Error('MFA alignment cancelled.'));
+    };
+
+    if (options.signal) {
+      if (options.signal.aborted) {
+        fail(new Error('MFA alignment cancelled.'));
+        return;
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    timeoutTimer = setTimeout(() => {
+      req.destroy(new Error(`MFA HTTP ${options.method} ${options.path} timed out after ${options.timeoutMs}ms`));
+    }, options.timeoutMs);
+
+    req.on('error', (err) => {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const details = [
+        code ? `code=${code}` : '',
+        lastWorkerExitInfo ? `workerExit=(${lastWorkerExitInfo})` : '',
+        lastWorkerError ? `lastStderr="${lastWorkerError.slice(-260)}"` : '',
+      ].filter(Boolean).join(', ');
+      fail(new Error(`${err.message}${details ? ` [${details}]` : ''}`));
+    });
+
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
 
 function isLocalAvailableOnDisk(): boolean {
   return (
@@ -119,15 +212,14 @@ export function isMfaRuntimeAvailable(): boolean {
 }
 
 async function fetchWorkerHealth(timeoutMs = 2500): Promise<MfaHealthStatus | null> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${LOCAL_URL}/health`, {
+    const res = await localHttpRequest({
       method: 'GET',
-      signal: controller.signal,
+      path: '/health',
+      timeoutMs,
     });
-    if (!res.ok) return null;
-    const body = (await res.json()) as Record<string, unknown>;
+    if (res.statusCode < 200 || res.statusCode >= 300) return null;
+    const body = JSON.parse(res.body) as Record<string, unknown>;
     return {
       ok: Boolean(body.ok && body.modelLoaded),
       mode: 'local',
@@ -141,8 +233,6 @@ async function fetchWorkerHealth(timeoutMs = 2500): Promise<MfaHealthStatus | nu
     };
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -160,10 +250,18 @@ export async function ensureMfaReady(timeoutMs = 45_000): Promise<MfaHealthStatu
     startPromise = (async () => {
       if (!workerChild || workerChild.killed || workerChild.exitCode !== null) {
         lastWorkerError = '';
+        lastWorkerExitInfo = '';
         const child = spawn(PYTHON_BIN, [WORKER_SCRIPT], {
           cwd: ROOT,
           env: {
             ...process.env,
+            PYTHONUNBUFFERED: '1',
+            OMP_NUM_THREADS: '1',
+            OPENBLAS_NUM_THREADS: '1',
+            MKL_NUM_THREADS: '1',
+            NUMEXPR_NUM_THREADS: '1',
+            VECLIB_MAXIMUM_THREADS: '1',
+            KALDI_NUM_THREADS: '1',
             MFA_ALLOWED_AUDIO_DIR: path.resolve(PROJECT_DIR),
             MFA_EXTRA_ALLOWED_DIR: path.resolve(ROOT, 'data'),
           },
@@ -183,8 +281,10 @@ export async function ensureMfaReady(timeoutMs = 45_000): Promise<MfaHealthStatu
           }
         });
         child.on('exit', (code, sig) => {
+          const oomHint = sig === 'SIGKILL' ? ' - likely killed by container OOM (increase Cloud Run memory)' : '';
+          lastWorkerExitInfo = `code=${code}, signal=${sig}${oomHint}`;
           if (!shuttingDown) {
-            console.warn(`[MFA Worker] exited (code=${code}, signal=${sig})`);
+            console.warn(`[MFA Worker] exited (${lastWorkerExitInfo})`);
           }
           if (workerChild === child) workerChild = null;
         });
@@ -195,7 +295,10 @@ export async function ensureMfaReady(timeoutMs = 45_000): Promise<MfaHealthStatu
         const h = await fetchWorkerHealth(1500);
         if (h?.ok) return;
         if (!workerChild || workerChild.exitCode !== null) {
-          throw new Error(lastWorkerError || 'Local MFA worker exited unexpectedly during startup.');
+          throw new Error(
+            lastWorkerError
+              || (lastWorkerExitInfo ? `Local MFA worker exited during startup (${lastWorkerExitInfo}).` : 'Local MFA worker exited unexpectedly during startup.'),
+          );
         }
         await new Promise((r) => setTimeout(r, 250));
       }
@@ -206,9 +309,12 @@ export async function ensureMfaReady(timeoutMs = 45_000): Promise<MfaHealthStatu
   }
 
   await startPromise;
-  const finalHealth = await fetchWorkerHealth(2000);
+  const finalHealth = await fetchWorkerHealth(3000);
   if (!finalHealth?.ok) {
-    throw new Error(lastWorkerError || 'Local MFA Quran Hafs worker failed health verification.');
+    throw new Error(
+      lastWorkerError
+        || (lastWorkerExitInfo ? `Local MFA Quran Hafs worker failed health verification (${lastWorkerExitInfo}).` : 'Local MFA Quran Hafs worker failed health verification.'),
+    );
   }
   return finalHealth;
 }
@@ -247,8 +353,9 @@ export async function alignUtterancesWithMfa(options: {
   utterances: MfaUtteranceInput[];
   trimSilenceTail?: boolean;
   signal?: AbortSignal;
+  onProgress?: (info: { index: number; total: number; utterance: MfaAlignedUtterance }) => void;
 }): Promise<MfaAlignResponse> {
-  const { wavPath, utterances, trimSilenceTail = true, signal } = options;
+  const { wavPath, utterances, trimSilenceTail = true, signal, onProgress } = options;
   if (!utterances.length) {
     return {
       ok: true,
@@ -259,33 +366,59 @@ export async function alignUtterancesWithMfa(options: {
     };
   }
 
-  await ensureMfaReady();
+  await ensureMfaReady(90_000);
 
   const resolvedWav = path.resolve(wavPath);
-  const body = {
-    audioPath: resolvedWav,
-    utterances,
-    trimSilenceTail,
+  const alignedUtterances: MfaAlignedUtterance[] = [];
+  let wavDurationSec = 0;
+
+  // Dispatch one utterance per HTTP call so Node never waits on a single monolithic batch
+  // (avoids 300s headers timeouts and surfaces exact per-utterance progress & failures).
+  for (let i = 0; i < utterances.length; i++) {
+    const utt = utterances[i];
+    const body = JSON.stringify({
+      audioPath: resolvedWav,
+      utterances: [utt],
+      trimSilenceTail,
+    });
+
+    const spanSec = Math.max(0.1, utt.endSec - utt.startSec);
+    const timeoutMs = Math.max(PER_UTTERANCE_TIMEOUT_MS, Math.round(spanSec * 4000));
+    const res = await localHttpRequest({
+      method: 'POST',
+      path: '/align',
+      body,
+      timeoutMs,
+      signal,
+    });
+
+    let parsed: any = null;
+    try {
+      parsed = JSON.parse(res.body);
+    } catch {
+      parsed = null;
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300 || !parsed?.ok || !Array.isArray(parsed.utterances) || !parsed.utterances.length) {
+      throw new Error(
+        `MFA alignment failed on utterance ${utt.id} (${utt.startSec.toFixed(2)}s-${utt.endSec.toFixed(2)}s, ${utt.words.length} words): `
+        + (parsed?.error || `HTTP ${res.statusCode}: ${res.body.slice(0, 240)}`),
+      );
+    }
+    if (typeof parsed.wavDurationSec === 'number') {
+      wavDurationSec = parsed.wavDurationSec;
+    }
+    const aligned = parsed.utterances[0] as MfaAlignedUtterance;
+    alignedUtterances.push(aligned);
+    onProgress?.({ index: i, total: utterances.length, utterance: aligned });
+  }
+
+  return {
+    ok: true,
+    provider: 'mfa-quran-hafs',
+    modelId: 'Quran-Lab/mfa-quran-hafs',
+    wavDurationSec,
+    utterances: alignedUtterances,
   };
-
-  const res = await fetch(`${LOCAL_URL}/align`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal,
-  });
-
-  const text = await res.text();
-  let parsed: any = null;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    parsed = null;
-  }
-  if (!res.ok || !parsed?.ok || !Array.isArray(parsed.utterances)) {
-    throw new Error(parsed?.error || `MFA alignment HTTP ${res.status}: ${text.slice(0, 240)}`);
-  }
-  return parsed as MfaAlignResponse;
 }
 
 export function shutdownMfaWorker(): void {

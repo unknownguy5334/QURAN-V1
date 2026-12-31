@@ -64,8 +64,9 @@ export async function alignAndCrossValidateWithMfa(options: {
   durationSec: number;
   speechIntervals?: Array<{ start: number; end: number }>;
   signal?: AbortSignal;
+  onProgress?: (message: string) => void;
 }): Promise<{ segments: QuranAyahSegment[]; report: CrossValidationReport }> {
-  const { segments, quranIndex, wavPath, durationSec, speechIntervals = [], signal } = options;
+  const { segments, quranIndex, wavPath, durationSec, speechIntervals = [], signal, onProgress } = options;
   if (!segments.length) {
     return {
       segments: [],
@@ -137,8 +138,8 @@ export async function alignAndCrossValidateWithMfa(options: {
     };
   }
 
-  // Macro-group contiguous Ayahs (gap < 0.35s) into shared MFA utterances so connected speech
-  // across Ayah transitions aligns cleanly while long recordings stay fast (<45s / <=65 words per utterance).
+  // Macro-group contiguous Ayahs (gap < 0.38s) into shared MFA utterances so connected speech
+  // across Ayah transitions aligns cleanly while keeping each Kalpy pass bounded in RAM and CPU time.
   interface MacroGroup {
     id: string;
     items: PreparedSeg[];
@@ -153,7 +154,7 @@ export async function alignAndCrossValidateWithMfa(options: {
     const right = prepared[i + 1];
     const curGroup = rawGroups[rawGroups.length - 1];
     const curWords = curGroup.reduce((s, it) => s + (it.vEnd - it.vStart + 1), 0);
-    const curSpan = left.origEnd - curGroup[0].origStart;
+    const curSpan = Math.max(0, left.origEnd - curGroup[0].origStart);
     const gap = right.origStart - left.origEnd;
 
     const sameSpeechInterval = activeIvs.some(
@@ -161,8 +162,10 @@ export async function alignAndCrossValidateWithMfa(options: {
     );
     const shouldSplit =
       (gap >= 0.38 && !sameSpeechInterval)
-      || (curWords >= 60 && gap >= 0.0)
-      || (curSpan >= 45 && gap >= 0.0);
+      || (curWords >= 28 && gap >= -0.05)
+      || (curSpan >= 22 && gap >= -0.05)
+      || curWords >= 42
+      || curSpan >= 30;
 
     if (shouldSplit) {
       rawGroups.push([right]);
@@ -193,10 +196,15 @@ export async function alignAndCrossValidateWithMfa(options: {
       (iv) => iv.end - iv.start >= 0.18 && iv.start >= last.origEnd - 0.08 && iv.end <= nextStart + 0.08,
     );
 
+    const prevOverlaps = gIdx > 0 && prevEnd > first.origStart;
+    const nextOverlaps = gIdx < rawGroups.length - 1 && last.origEnd > nextStart;
+
     let winStart = gIdx === 0
       ? Math.max(0, first.origStart - 0.85)
-      : Math.max(prevEnd, (prevEnd + first.origStart) * 0.5);
-    if (prevHasInterveningSpeech) {
+      : prevOverlaps
+        ? Math.max(0, Math.min(first.origStart, (prevEnd + first.origStart) * 0.5) - 0.25)
+        : Math.max(prevEnd, (prevEnd + first.origStart) * 0.5);
+    if (!prevOverlaps && prevHasInterveningSpeech) {
       const nearestBefore = vadSilences
         .filter((s) => s.start <= first.origStart + 0.16 && s.end >= prevEnd - 0.16)
         .sort((a, b) => Math.abs(first.origStart - a.end) - Math.abs(first.origStart - b.end))[0];
@@ -205,8 +213,10 @@ export async function alignAndCrossValidateWithMfa(options: {
 
     let winEnd = gIdx === rawGroups.length - 1
       ? Math.min(durationSec, last.origEnd + 1.15)
-      : Math.min(nextStart, (last.origEnd + nextStart) * 0.5);
-    if (nextHasInterveningSpeech) {
+      : nextOverlaps
+        ? Math.min(durationSec, Math.max(last.origEnd, (last.origEnd + nextStart) * 0.5) + 0.25)
+        : Math.min(nextStart, (last.origEnd + nextStart) * 0.5);
+    if (!nextOverlaps && nextHasInterveningSpeech) {
       const nearestAfter = vadSilences
         .filter((s) => s.end >= last.origEnd - 0.16 && s.start <= nextStart + 0.16)
         .sort((a, b) => Math.abs(a.start - last.origEnd) - Math.abs(b.start - last.origEnd))[0];
@@ -216,13 +226,13 @@ export async function alignAndCrossValidateWithMfa(options: {
     // Ensure enclosing VAD speech intervals are never truncated mid-word
     for (const iv of activeIvs) {
       if (iv.start <= first.origStart + 0.15 && iv.end >= first.origStart - 0.10) {
-        const floorBound = gIdx > 0 ? prevEnd : 0;
+        const floorBound = gIdx > 0 && !prevOverlaps ? prevEnd : 0;
         if (first.origStart - iv.start <= 1.6) {
           winStart = Math.max(floorBound, Math.min(winStart, iv.start - 0.08));
         }
       }
       if (iv.start <= last.origEnd + 0.10 && iv.end >= last.origEnd - 0.15) {
-        const ceilBound = gIdx < rawGroups.length - 1 ? nextStart : durationSec;
+        const ceilBound = gIdx < rawGroups.length - 1 && !nextOverlaps ? nextStart : durationSec;
         if (iv.end - last.origEnd <= 2.2) {
           winEnd = Math.min(ceilBound, Math.max(winEnd, iv.end + 0.10));
         }
@@ -259,7 +269,7 @@ export async function alignAndCrossValidateWithMfa(options: {
     words: mg.globalWords.map((gw, idx) => ({ text: gw.text, versePos: idx })),
   }));
 
-  if (!isMfaRuntimeAvailable()) {
+  async function runLocalViterbiFallback(fallbackReason: string) {
     const tfHintsBySegIdx = sorted.map((seg) => {
       const map = new Map<number, WordTimingHint>();
       for (const h of seg.wordTimings || []) {
@@ -328,7 +338,7 @@ export async function alignAndCrossValidateWithMfa(options: {
     return {
       segments: alignedViterbi,
       report: {
-        provider: 'tajweedformer-v4+local-phonetic-viterbi-v1',
+        provider: 'tajweedformer-v4+local-phonetic-viterbi-v1' as const,
         utteranceCount: macroGroups.length,
         alignedWordsCount,
         retriedUtterancesCount: 0,
@@ -336,9 +346,13 @@ export async function alignAndCrossValidateWithMfa(options: {
         avgLikelihoodPerFrame: 0,
         maxBoundaryDeltaMs,
         flaggedWords,
-        fallbackReason: 'MFA Quran Hafs runtime/model files are not installed; aligned with 16 kHz PCM local phonetic Viterbi.',
+        fallbackReason,
       },
     };
+  }
+
+  if (!isMfaRuntimeAvailable()) {
+    return await runLocalViterbiFallback('MFA Quran Hafs runtime/model files are not installed; aligned with 16 kHz PCM local phonetic Viterbi.');
   }
 
   const mfaRes = await alignUtterancesWithMfa({
@@ -346,6 +360,11 @@ export async function alignAndCrossValidateWithMfa(options: {
     utterances: mfaInputs,
     trimSilenceTail: true,
     signal,
+    onProgress: ({ index, total, utterance }) => {
+      onProgress?.(
+        `MFA aligned utterance ${index + 1}/${total} (${utterance.startSec.toFixed(1)}s–${utterance.endSec.toFixed(1)}s, ${utterance.words.length} words, ${utterance.beamUsed}, ${Math.round(utterance.elapsedMs)}ms).`,
+      );
+    },
   });
 
   let retriedUtterancesCount = 0;
@@ -356,7 +375,7 @@ export async function alignAndCrossValidateWithMfa(options: {
 
   for (let gIdx = 0; gIdx < macroGroups.length; gIdx++) {
     const mg = macroGroups[gIdx];
-    let uttOut = mfaRes.utterances.find((u) => u.id === mg.id);
+    let uttOut = mfaRes?.utterances.find((u: { id: string }) => u.id === mg.id);
     if (!uttOut || uttOut.words.length !== mg.globalWords.length) {
       continue;
     }
