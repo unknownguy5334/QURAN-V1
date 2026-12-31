@@ -1,0 +1,10 @@
+node_modules/
+client/dist/
+server/dist/
+.env
+.env.local
+.env.*.local
+.agents/skills/quranlab-sdk/quranlab-sdk.checked
+data/projects/
+data/uploads/
+.mfa/

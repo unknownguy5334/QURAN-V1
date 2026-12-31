@@ -1,0 +1,13 @@
+node_modules/
+client/dist/
+server/dist/
+.git/
+.aistudio/
+.env
+.env.*
+!.env.example
+.mfa/
+data/projects/
+data/uploads/
+*.zip
+.agents/skills/quranlab-sdk/quranlab-sdk.checked

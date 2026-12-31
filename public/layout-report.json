@@ -1,0 +1,602 @@
+[
+  {
+    "surah": 36,
+    "ayah": 59,
+    "start": 0.427,
+    "end": 6.667,
+    "frameFile": "ayah-0000.png",
+    "isAyahEnd": true,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 2,
+    "singleLineArabic": true,
+    "groupHeight": 235,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 1,
+    "pixelBounds": {
+      "minX": 240,
+      "maxX": 1042,
+      "minY": 326,
+      "maxY": 584
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 59,
+    "start": 6.997,
+    "end": 11.968,
+    "frameFile": "ayah-0001.png",
+    "isAyahEnd": true,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 2,
+    "singleLineArabic": true,
+    "groupHeight": 235,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 1,
+    "pixelBounds": {
+      "minX": 240,
+      "maxX": 1042,
+      "minY": 326,
+      "maxY": 584
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 60,
+    "start": 12.328,
+    "end": 18.548,
+    "frameFile": "ayah-0002.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": -2,
+    "pixelBounds": {
+      "minX": 263,
+      "maxX": 1013,
+      "minY": 348,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 60,
+    "start": 18.698,
+    "end": 21.478,
+    "frameFile": "ayah-0003.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 8,
+    "pixelBounds": {
+      "minX": 371,
+      "maxX": 925,
+      "minY": 343,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 60,
+    "start": 21.967,
+    "end": 26.758,
+    "frameFile": "ayah-0004.png",
+    "isAyahEnd": true,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 3,
+    "pixelBounds": {
+      "minX": 352,
+      "maxX": 934,
+      "minY": 347,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 61,
+    "start": 27.138,
+    "end": 29.368,
+    "frameFile": "ayah-0005.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 1,
+    "pixelBounds": {
+      "minX": 416,
+      "maxX": 866,
+      "minY": 334,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 61,
+    "start": 29.368,
+    "end": 32.328,
+    "frameFile": "ayah-0006.png",
+    "isAyahEnd": true,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 1.5,
+    "pixelBounds": {
+      "minX": 339,
+      "maxX": 944,
+      "minY": 365,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 62,
+    "start": 32.687,
+    "end": 33.628,
+    "frameFile": "ayah-0007.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 1.5,
+    "pixelBounds": {
+      "minX": 465,
+      "maxX": 818,
+      "minY": 348,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 62,
+    "start": 33.628,
+    "end": 37.137,
+    "frameFile": "ayah-0008.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 8.5,
+    "pixelBounds": {
+      "minX": 440,
+      "maxX": 857,
+      "minY": 344,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 62,
+    "start": 37.487,
+    "end": 40.957,
+    "frameFile": "ayah-0009.png",
+    "isAyahEnd": true,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 1,
+    "pixelBounds": {
+      "minX": 340,
+      "maxX": 942,
+      "minY": 348,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 63,
+    "start": 41.217,
+    "end": 43.868,
+    "frameFile": "ayah-0010.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": -2,
+    "pixelBounds": {
+      "minX": 484,
+      "maxX": 792,
+      "minY": 370,
+      "maxY": 553
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 63,
+    "start": 44.317,
+    "end": 47.227,
+    "frameFile": "ayah-0011.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": -2,
+    "pixelBounds": {
+      "minX": 484,
+      "maxX": 792,
+      "minY": 370,
+      "maxY": 553
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 63,
+    "start": 47.537,
+    "end": 53.138,
+    "frameFile": "ayah-0012.png",
+    "isAyahEnd": true,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 1.5,
+    "pixelBounds": {
+      "minX": 205,
+      "maxX": 1078,
+      "minY": 344,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 64,
+    "start": 53.457,
+    "end": 58.747,
+    "frameFile": "ayah-0013.png",
+    "isAyahEnd": true,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 2.5,
+    "pixelBounds": {
+      "minX": 190,
+      "maxX": 1095,
+      "minY": 344,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 65,
+    "start": 59.097,
+    "end": 64.887,
+    "frameFile": "ayah-0014.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": -1.5,
+    "pixelBounds": {
+      "minX": 325,
+      "maxX": 952,
+      "minY": 348,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 65,
+    "start": 65.467,
+    "end": 70.327,
+    "frameFile": "ayah-0015.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": -1.5,
+    "pixelBounds": {
+      "minX": 325,
+      "maxX": 952,
+      "minY": 348,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 65,
+    "start": 70.688,
+    "end": 73.868,
+    "frameFile": "ayah-0016.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": -2,
+    "pixelBounds": {
+      "minX": 405,
+      "maxX": 871,
+      "minY": 348,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 65,
+    "start": 73.868,
+    "end": 76.527,
+    "frameFile": "ayah-0017.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 1,
+    "pixelBounds": {
+      "minX": 439,
+      "maxX": 843,
+      "minY": 348,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 65,
+    "start": 76.918,
+    "end": 78.418,
+    "frameFile": "ayah-0018.png",
+    "isAyahEnd": false,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 1,
+    "pixelBounds": {
+      "minX": 439,
+      "maxX": 843,
+      "minY": 348,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  },
+  {
+    "surah": 36,
+    "ayah": 65,
+    "start": 78.418,
+    "end": 83.317,
+    "frameFile": "ayah-0019.png",
+    "isAyahEnd": true,
+    "arabicFontSize": 69,
+    "englishFontSize": 38,
+    "arabicLines": 1,
+    "englishLines": 1,
+    "singleLineArabic": true,
+    "groupHeight": 191,
+    "fitsScreen": true,
+    "withinTikTokSafeZone": true,
+    "centerOffsetPx": 3.5,
+    "pixelBounds": {
+      "minX": 362,
+      "maxX": 925,
+      "minY": 354,
+      "maxY": 562
+    },
+    "safeFrame": {
+      "left": 77,
+      "right": 1203,
+      "top": 77,
+      "bottom": 883
+    },
+    "renderer": "svg-librsvg"
+  }
+]
