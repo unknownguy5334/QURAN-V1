@@ -178,9 +178,9 @@ test('Smooth Motion animation enforces zero pre-roll, immediate onset, full end 
   assert.equal(timings[0].outEnd, 2.5);
   assert.equal(timings[1].inStart, 2.5);
   assert.equal(timings[1].inEnd, 2.5);
-  // Final segment fades cleanly inside trailing pause AFTER its last word ends
-  assert.equal(timings[1].outStart, 4.5);
-  assert.ok(timings[1].outEnd > 4.5 && timings[1].outEnd <= 4.72);
+  // Final segment holds cleanly on screen until video end (6.000)
+  assert.equal(timings[1].outStart, 6.0);
+  assert.equal(timings[1].outEnd, 6.0);
 
   const quarterIn = evaluateOverlayAnimationFrame({
     timeSec: timings[0].inStart + (timings[0].inEnd - timings[0].inStart) * 0.25,

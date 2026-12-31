@@ -510,22 +510,25 @@ test('forceAlignWordsToPcm rejects silence, avoids proportional character split,
   }
   assert.equal(validateStoredProjectSegments(phrases, index).ok, true);
 
-  // Verify normalizeRenderSegments does NOT swallow pauses > 50ms
-  const paused = normalizeRenderSegments(
+  // Verify normalizeRenderSegments holds each verse continuously until the next verse starts
+  const held = normalizeRenderSegments(
     [
       { id: '1', surah: 1, ayah: 1, start: 1.0, end: 2.0, arabic: 'a', english: 'a' },
-      { id: '2', surah: 1, ayah: 1, start: 2.4, end: 3.4, arabic: 'b', english: 'b' },
+      { id: '2', surah: 1, ayah: 1, start: 4.0, end: 5.0, arabic: 'b', english: 'b' },
     ],
-    5.0,
+    6.0,
   );
-  assert.equal(paused[0].end, 2.0);
-  assert.equal(paused[1].start, 2.4);
+  assert.equal(held[0].end, 4.0, 'Verse X (1-2s) must stay displayed until verse Y starts at 4s');
+  assert.equal(held[1].start, 4.0);
+  assert.equal(held[1].end, 6.0, 'Final verse must stay displayed until video end');
 
-  // Verify evaluateOverlayAnimationFrame returns opacity 0 before start & at switch boundary outEnd
-  const animTimings = buildAnimatedOverlayTimings(paused, 5.0, 0.3, 'fade-rise', 'mirror');
+  // Verify evaluateOverlayAnimationFrame keeps verse X opaque through pause & hands off cleanly at 4.0s
+  const animTimings = buildAnimatedOverlayTimings(held, 6.0, 0.3, 'fade-rise', 'mirror');
   assert.equal(evaluateOverlayAnimationFrame({ timeSec: 0.99, timing: animTimings[0], animationType: 'fade-rise', exitAnimation: 'mirror', motionPx: 14 }).opacity, 0);
-  assert.equal(evaluateOverlayAnimationFrame({ timeSec: 2.0, timing: animTimings[0], animationType: 'fade-rise', exitAnimation: 'mirror', motionPx: 14 }).opacity, 1);
+  assert.equal(evaluateOverlayAnimationFrame({ timeSec: 3.0, timing: animTimings[0], animationType: 'fade-rise', exitAnimation: 'mirror', motionPx: 14 }).opacity, 1);
+  assert.equal(evaluateOverlayAnimationFrame({ timeSec: 3.99, timing: animTimings[0], animationType: 'fade-rise', exitAnimation: 'mirror', motionPx: 14 }).opacity, 1);
   assert.equal(evaluateOverlayAnimationFrame({ timeSec: animTimings[0].outEnd, timing: animTimings[0], animationType: 'fade-rise', exitAnimation: 'mirror', motionPx: 14 }).opacity, 0);
+  assert.equal(evaluateOverlayAnimationFrame({ timeSec: animTimings[1].inStart, timing: animTimings[1], animationType: 'fade-rise', exitAnimation: 'mirror', motionPx: 14 }).opacity, 1);
 });
 
 test('Unvoiced Arabic fricative inside a word never splits speech intervals while real quiet pauses stay separated', async () => {

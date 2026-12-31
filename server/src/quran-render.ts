@@ -1557,9 +1557,11 @@ export function buildOverlayBatchFilter(args: {
 
 function appendOverlayInputs(argsList: string[], items: OverlayRenderItem[], animType: AnimationType) {
   for (const item of items) {
-    const clipDur = Math.max(0.04, item.timing.outEnd - item.timing.inStart);
+    // Add 0.10s safety padding so eof_action=pass never drops the last frame before a switch;
+    // the overlay enable expression still gates the exact upper bound lt(t, activeEnd).
+    const clipDur = Math.max(0.04, item.timing.outEnd - item.timing.inStart) + 0.10;
     if (animType === 'blur-reveal' && item.blurPngPath) {
-      const blurDur = Math.max(0.04, item.timing.inEnd - item.timing.inStart);
+      const blurDur = Math.max(0.04, item.timing.inEnd - item.timing.inStart) + 0.10;
       argsList.push('-loop', '1', '-framerate', '30', '-t', blurDur.toFixed(3), '-i', item.blurPngPath);
       argsList.push('-loop', '1', '-framerate', '30', '-t', clipDur.toFixed(3), '-i', item.pngPath);
     } else if (animType === 'arabic-first' && item.arPngPath && item.enPngPath) {

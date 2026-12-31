@@ -98,12 +98,18 @@ export function normalizeRenderSegments<T extends TimingSegmentInput>(
   for (let i = 0; i < sorted.length - 1; i++) {
     const cur = sorted[i];
     const next = sorted[i + 1];
-    const gap = next.start - cur.end;
     if (cur.end > next.start) {
       cur.end = Math.max(cur.start + 0.12, next.start);
-    } else if (gap > 0 && gap <= 0.05) {
-      // Snap only sub-2-frame continuity jitter; never bridge genuine breathing pauses (> 50ms).
+    } else if (cur.end < next.start) {
+      // Always hold the current verse/phrase on screen until the next one begins
+      // so there is never a blank black frame between verses or during pauses.
       cur.end = next.start;
+    }
+  }
+  if (sorted.length > 0 && Number.isFinite(duration)) {
+    const last = sorted[sorted.length - 1];
+    if (last.end < duration) {
+      last.end = duration;
     }
   }
   return sorted;
@@ -161,64 +167,40 @@ export function buildAnimatedOverlayTimings<T extends TimingSegmentInput>(
     cur.transitionInType = seamlessIn ? 'switch' : 'silence';
     cur.transitionOutType = seamlessOut ? 'switch' : 'silence';
 
-    const isBenchmarkDipFade = animationType === 'fade' && exitAnimation === 'fade-only' && safeTransition >= 0.35;
-
     // 1. Caption MUST NEVER appear before its first word starts (inStart >= start).
-    // 2. Continuous switches snap instantaneously at switch boundary (inEnd === inStart) EXCEPT
-    //    when using the benchmark dip-to-black fade style (~0.23s fade-out + ~0.23s fade-in).
-    // 3. Entry from silence uses an ultra-crisp ramp (<= 80ms), or ~0.23s for benchmark fade.
+    // 2. Continuous switches hand off instantaneously at switch boundary (inEnd === inStart)
+    //    so there is never a dip-to-black frame between verses.
+    // 3. Entry from initial silence uses a crisp ramp (<= 80ms).
     cur.inStart = cur.start;
-    if (seamlessIn && !isBenchmarkDipFade) {
+    if (seamlessIn) {
       cur.inEnd = cur.inStart;
-    } else if (isBenchmarkDipFade) {
-      const dipInDur = Math.min(0.23, safeTransition * 0.50, curDur * 0.24);
-      cur.inEnd = Math.min(cur.end, cur.inStart + dipInDur);
     } else {
       const crispInDur = Math.min(0.08, safeTransition * 0.25, curDur * 0.20);
       cur.inEnd = Math.min(cur.end, cur.inStart + crispInDur);
     }
 
-    // 4. Caption MUST remain 100% opaque until its final word completes (outStart >= end),
-    //    except benchmark dip-to-black which fades out the last ~0.23s before a back-to-back cut.
-    // 5. Continuous switches hold full opacity right up to next.start with zero overlap double-draw.
-    // 6. Pause exits fade out AFTER end strictly within available pause space before next.start.
-    if (isBenchmarkDipFade) {
+    // 4. Caption remains 100% opaque right up to the next verse's start (or video end)
+    //    with zero overlap double-draw and zero blank black screen.
+    cur.outStart = cur.end;
+    if (exitAnimation === 'instant' || seamlessOut) {
+      cur.outEnd = cur.end;
+    } else {
       const nextCeil = next ? next.start : duration;
       const availablePause = Math.max(0, nextCeil - cur.end);
-      const dipDur = Math.min(0.23, safeTransition * 0.50, curDur * 0.24);
-      if (availablePause >= dipDur) {
-        cur.outStart = cur.end;
-        cur.outEnd = Math.min(duration, cur.end + dipDur);
-      } else {
-        // Reserve full ~0.23s dip right before the next phrase starts (no overlap)
-        cur.outEnd = Math.min(duration, nextCeil);
-        cur.outStart = Math.max(cur.inEnd, cur.outEnd - dipDur);
-      }
-      cur.transitionOutType = seamlessOut ? 'switch' : 'silence';
-    } else {
-      cur.outStart = cur.end;
-      if (exitAnimation === 'instant' || seamlessOut) {
-        cur.outEnd = cur.end;
-      } else {
-        const nextCeil = next ? next.start : duration;
-        const availablePause = Math.max(0, nextCeil - cur.end);
-        const postFade = availablePause >= 0.05
-          ? Math.min(0.22, safeTransition * 0.45, availablePause)
-          : 0;
-        cur.outEnd = Math.min(duration, cur.end + postFade);
-      }
+      const postFade = availablePause >= 0.05
+        ? Math.min(0.22, safeTransition * 0.45, availablePause)
+        : 0;
+      cur.outEnd = Math.min(duration, cur.end + postFade);
     }
   }
 
   // Final rounding and strict monotonic non-overlap enforcement across every adjacent pair.
-  const preserveDipFadeOut = animationType === 'fade' && exitAnimation === 'fade-only' && safeTransition >= 0.35;
   const finalized = timings.map((item) => {
     const start = Number(Math.max(0, Math.min(duration, item.start)).toFixed(3));
     const end = Number(Math.max(start, Math.min(duration, item.end)).toFixed(3));
     const inStart = Number(Math.max(start, item.inStart).toFixed(3));
     const inEnd = Number(Math.max(inStart, Math.min(end, item.inEnd)).toFixed(3));
-    const rawOutStart = preserveDipFadeOut ? item.outStart : Math.max(end, item.outStart);
-    const outStart = Number(Math.max(inEnd, rawOutStart).toFixed(3));
+    const outStart = Number(Math.max(inEnd, Math.max(end, item.outStart)).toFixed(3));
     const outEnd = Number(Math.min(duration, Math.max(outStart, item.outEnd)).toFixed(3));
     return { ...item, start, end, inStart, inEnd, outStart, outEnd };
   });

@@ -223,32 +223,37 @@ test('buildAnimatedOverlayTimings enforces zero pre-roll, immediate onset, full 
   ];
 
   const normalized = normalizeRenderSegments(segments, 16.0);
-  assert.equal(normalized[0].end, normalized[1].start, 'Small 0.04s sub-2-frame gap must snap cleanly to zero gap');
-  assert.equal(normalized[1].end, 9.0, 'Large 3.0s silence gap should remain open');
+  assert.equal(normalized[0].end, normalized[1].start, 'Small 0.04s gap must snap cleanly to zero gap');
+  assert.equal(normalized[1].end, 12.0, 'Verse 2 must stay displayed through the 3.0s pause until verse 3 begins at 12.0s');
+  assert.equal(normalized[2].end, 16.0, 'Final verse must stay displayed until video duration');
 
   const timings = buildAnimatedOverlayTimings(segments, 16.0);
   assert.equal(timings.length, 3);
   assert.equal(timings[0].transitionOutType, 'switch');
   assert.equal(timings[1].transitionInType, 'switch');
-  assert.equal(timings[1].transitionOutType, 'silence');
-  assert.equal(timings[2].transitionInType, 'silence');
+  assert.equal(timings[1].transitionOutType, 'switch');
+  assert.equal(timings[2].transitionInType, 'switch');
 
   // Switch between 0 and 1 occurs crisply at 5.040 with zero overlap double-draw and zero blank frame.
   assert.equal(timings[0].outStart, timings[1].inStart);
   assert.equal(timings[0].outEnd, timings[1].inStart);
   assert.equal(timings[1].inEnd, timings[1].inStart);
+  // Switch between 1 and 2 holds verse 2 until 12.000 and cuts crisply with zero blank frame.
+  assert.equal(timings[1].outStart, timings[2].inStart);
+  assert.equal(timings[1].outEnd, timings[2].inStart);
+  assert.equal(timings[2].inEnd, timings[2].inStart);
 
-  // Silence entrance/exit fades stay crisp (<= 0.08s enter, post-speech exit <= 0.22s inside pause).
+  // Initial entrance ramp stays crisp (<= 0.08s), final verse holds cleanly to duration 16.0.
   assert.equal(timings[0].inStart, 1.0);
   assert.ok(timings[0].inEnd - timings[0].inStart > 0 && timings[0].inEnd - timings[0].inStart <= 0.081);
-  assert.equal(timings[2].outStart, 15.0);
-  assert.ok(timings[2].outEnd > 15.0 && timings[2].outEnd <= 15.221);
+  assert.equal(timings[2].outStart, 16.0);
+  assert.equal(timings[2].outEnd, 16.0);
 
   for (let i = 0; i < timings.length; i++) {
     const t = timings[i];
     assert.ok(t.inStart >= t.start && t.inStart <= t.inEnd && t.inEnd <= t.outStart && t.outStart <= t.outEnd && t.outEnd <= 16.0);
     if (i < timings.length - 1) {
-      assert.ok(t.outEnd <= timings[i + 1].inStart, 'Adjacent overlays must never overlap');
+      assert.equal(t.outEnd, timings[i + 1].inStart, 'Adjacent overlays must hand off seamlessly with zero gap or overlap');
     }
   }
 
@@ -263,7 +268,7 @@ test('buildAnimatedOverlayTimings enforces zero pre-roll, immediate onset, full 
   assert.equal(instantExit[0].outStart, instantExit[0].outEnd);
 });
 
-test('smooth-motion preserves smoothstep/cosine curves during crisp silence entrance and pause exit with zero pre-roll', async () => {
+test('smooth-motion preserves smoothstep/cosine curves during crisp silence entrance and continuous hold-to-end', async () => {
   const { evaluateOverlayAnimationFrame, computeEffectiveMotionDistance } = await import('./animation-math.js');
   const sanitized = sanitizeRenderSettings({
     animationType: 'smooth-motion',
@@ -289,13 +294,13 @@ test('smooth-motion preserves smoothstep/cosine curves during crisp silence entr
   assert.ok(t0.inEnd - t0.inStart > 0 && t0.inEnd - t0.inStart <= 0.08);
   assert.equal(t0.outStart, 4.0);
   assert.equal(t0.outEnd, 4.0);
-  // Segment 1 switches cleanly at 4.000 and fades out in trailing pause after 7.000
+  // Segment 1 switches cleanly at 4.000 and holds cleanly to duration 10.000
   assert.equal(t1.inStart, 4.0);
   assert.equal(t1.inEnd, 4.0);
-  assert.equal(t1.outStart, 7.0);
-  assert.ok(t1.outEnd > 7.0 && t1.outEnd <= 7.22);
+  assert.equal(t1.outStart, 10.0);
+  assert.equal(t1.outEnd, 10.0);
 
-  // Evaluate smoothstep opacity & raised-cosine vertical glide on silence entrance and pause exit
+  // Evaluate smoothstep opacity & raised-cosine vertical glide on silence entrance and exit curve
   const enterStart = evaluateOverlayAnimationFrame({ timeSec: t0.inStart, timing: t0, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
   const enterMid = evaluateOverlayAnimationFrame({ timeSec: (t0.inStart + t0.inEnd) / 2, timing: t0, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
   const enterEnd = evaluateOverlayAnimationFrame({ timeSec: t0.inEnd, timing: t0, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
@@ -306,10 +311,11 @@ test('smooth-motion preserves smoothstep/cosine curves during crisp silence entr
   assert.ok(Math.abs(enterMid.translateY - 6) < 1e-6);
   assert.ok(Math.abs(enterEnd.translateY - 0) < 1e-6);
 
-  const exitStart = evaluateOverlayAnimationFrame({ timeSec: t1.outStart, timing: t1, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
-  const exitMid = evaluateOverlayAnimationFrame({ timeSec: (t1.outStart + t1.outEnd) / 2, timing: t1, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
-  const exitAlmostEnd = evaluateOverlayAnimationFrame({ timeSec: t1.outEnd - 1e-4, timing: t1, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
-  const exitAfter = evaluateOverlayAnimationFrame({ timeSec: t1.outEnd, timing: t1, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
+  const syntheticExit = { inStart: 4.0, inEnd: 4.0, outStart: 7.0, outEnd: 7.135 };
+  const exitStart = evaluateOverlayAnimationFrame({ timeSec: syntheticExit.outStart, timing: syntheticExit, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
+  const exitMid = evaluateOverlayAnimationFrame({ timeSec: (syntheticExit.outStart + syntheticExit.outEnd) / 2, timing: syntheticExit, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
+  const exitAlmostEnd = evaluateOverlayAnimationFrame({ timeSec: syntheticExit.outEnd - 1e-4, timing: syntheticExit, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
+  const exitAfter = evaluateOverlayAnimationFrame({ timeSec: syntheticExit.outEnd, timing: syntheticExit, animationType: 'smooth-motion', exitAnimation: 'mirror', motionPx: 12 });
   assert.ok(Math.abs(exitStart.opacity - 1) < 1e-6);
   assert.ok(Math.abs(exitMid.opacity - 0.5) < 1e-6);
   assert.ok(exitAlmostEnd.opacity < 0.01);

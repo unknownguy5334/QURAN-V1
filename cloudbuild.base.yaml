@@ -1,0 +1,14 @@
+steps:
+  - name: 'gcr.io/cloud-builders/docker'
+    args:
+      - build
+      - -f
+      - Dockerfile.base
+      - -t
+      - us-central1-docker.pkg.dev/quran-v1-519400/cloud-run-source-deploy/quran-v1-base:latest
+      - .
+images:
+  - us-central1-docker.pkg.dev/quran-v1-519400/cloud-run-source-deploy/quran-v1-base:latest
+options:
+  machineType: 'E2_HIGHCPU_8'
+timeout: '1800s'

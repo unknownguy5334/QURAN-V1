@@ -10,4 +10,5 @@ server/dist/
 data/projects/
 data/uploads/
 *.zip
+public/assets/aistudio/*.mp4
 .agents/skills/quranlab-sdk/quranlab-sdk.checked
