@@ -258,8 +258,10 @@ export function TestingStudio({
   const useStroke = backgroundMode === 'original' && strokeScale > 0.02 && (s > 0.02 || strokeScale > 0.02);
   const overlayStroke = useStroke
     ? `${Math.max(0.15, 0.45 * Math.max(0.2, s) * strokeScale).toFixed(2)}px rgba(0,0,0,${Math.min(0.92, 0.68 * Math.max(0.4, s)).toFixed(2)})`
-    : '0px transparent';
+    : undefined;
   const englishColor = resolveEnglishColor(settings);
+  const previewArInkStroke = `${(1.20 * resolutionScale * previewScaleFromRender).toFixed(2)}px ${settings.textColor}`;
+  const previewEnInkStroke = `${((settings.englishFontStyle === 'regular' ? 0.35 : 0.75) * resolutionScale * previewScaleFromRender).toFixed(2)}px ${englishColor}`;
 
   // Compute exact SVG video filter chain matching backend RGB pipeline
   const colorMatrix = computeColorMatrix3x3(settings);
@@ -949,7 +951,7 @@ export function TestingStudio({
                               fontSize: `${arPx.toFixed(1)}px`,
                               color: settings.textColor,
                               textShadow: overlayTextShadow,
-                              WebkitTextStroke: overlayStroke,
+                              WebkitTextStroke: overlayStroke ?? previewArInkStroke,
                               animationDuration: useStaggerCss ? `${settings.transitionSeconds}s` : undefined,
                             }}
                           >
@@ -967,7 +969,7 @@ export function TestingStudio({
                                 letterSpacing: previewEnLetterSpacing !== 0 ? `${previewEnLetterSpacing}px` : undefined,
                                 color: englishColor,
                                 textShadow: overlayTextShadow,
-                                WebkitTextStroke: overlayStroke,
+                                WebkitTextStroke: overlayStroke ?? previewEnInkStroke,
                                 animationDuration: useStaggerCss ? `${settings.transitionSeconds}s` : undefined,
                                 animationDelay: useStaggerCss ? `${Math.min(0.18, Math.max(0.06, settings.transitionSeconds * 0.28)).toFixed(2)}s` : undefined,
                               }}

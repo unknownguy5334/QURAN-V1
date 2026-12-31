@@ -156,7 +156,9 @@ export function buildAnimatedOverlayTimings<T extends TimingSegmentInput>(
     transitionOutType: 'silence',
   }));
 
-  const allowCrossfade = exitAnimation !== 'instant';
+  const isBenchmarkDipFade =
+    animationType === 'fade' && exitAnimation === 'fade-only' && safeTransition >= 0.35;
+  const allowCrossfade = exitAnimation !== 'instant' && !isBenchmarkDipFade;
 
   for (let i = 0; i < count; i++) {
     const cur = timings[i];
@@ -169,11 +171,30 @@ export function buildAnimatedOverlayTimings<T extends TimingSegmentInput>(
     cur.transitionInType = seamlessIn ? 'switch' : 'silence';
     cur.transitionOutType = seamlessOut ? 'switch' : 'silence';
 
+    if (isBenchmarkDipFade) {
+      // Exact timing measured frame-by-frame from BENCHMARK_CORRECT_VIDEO (1280x960 @ 30fps):
+      // - Stationary text (0px shift, 0 scale, 0 blur)
+      // - Linear ramp slope = 0.15/frame @ 30fps => 0.222s fade-out + 0.222s fade-in (~0.45s total)
+      // - Zero overlap, 1 pure-black midpoint frame at the switch boundary (never multi-frame pauses)
+      // - Final verse linearly fades out over the last 0.222s to 0 on the final frame
+      const baseDip = Math.min(0.222, safeTransition * 0.50);
+      const prevDur = prev ? Math.max(0.12, prev.end - prev.start) : curDur;
+      const nextDur = next ? Math.max(0.12, next.end - next.start) : curDur;
+
+      const inDip = Math.min(baseDip, prevDur * 0.28, curDur * 0.28);
+      cur.inStart = cur.start;
+      cur.inEnd = Math.min(cur.end, cur.inStart + inDip);
+
+      const outDip = Math.min(baseDip, curDur * 0.28, nextDur * 0.28);
+      cur.outEnd = cur.end;
+      cur.outStart = Math.max(cur.inEnd, cur.outEnd - outDip);
+      continue;
+    }
+
     // 1. Caption MUST NEVER appear before its first word starts (inStart >= start).
     // 2. Entry from initial silence uses a crisp ramp (<= 80ms) for immediate legibility.
-    // 3. On continuous switches, crossfade smoothly over [switchTime, switchTime + xfadeDur]
-    //    so the new verse begins at its exact acoustic onset while the old verse gently fades/glides out
-    //    with zero dip-to-black and zero hard instant cut.
+    // 3. On continuous switches (Smooth Motion, etc.), crossfade smoothly over [switchTime, switchTime + xfadeDur]
+    //    so the new verse begins at its exact acoustic onset while the old verse gently fades/glides out.
     cur.inStart = cur.start;
     if (i === 0 || !seamlessIn) {
       const crispInDur = Math.min(0.08, safeTransition * 0.25, curDur * 0.20);
@@ -207,13 +228,14 @@ export function buildAnimatedOverlayTimings<T extends TimingSegmentInput>(
 
   // Final rounding and strict monotonicity across every adjacent pair:
   // - Never allow a verse's exit to overlap a third verse (cur.outEnd <= next.inEnd <= next.outStart).
-  // - In instant-exit mode, keep strictly non-overlapping (cur.outEnd <= next.inStart).
+  // - In benchmark dip-fade or instant-exit mode, keep strictly non-overlapping (cur.outEnd <= next.inStart).
   const finalized = timings.map((item) => {
     const start = Number(Math.max(0, Math.min(duration, item.start)).toFixed(3));
     const end = Number(Math.max(start, Math.min(duration, item.end)).toFixed(3));
     const inStart = Number(Math.max(start, item.inStart).toFixed(3));
     const inEnd = Number(Math.max(inStart, Math.min(end, item.inEnd)).toFixed(3));
-    const outStart = Number(Math.max(inEnd, Math.max(end, item.outStart)).toFixed(3));
+    const rawOutStart = isBenchmarkDipFade ? item.outStart : Math.max(end, item.outStart);
+    const outStart = Number(Math.max(inEnd, rawOutStart).toFixed(3));
     const outEnd = Number(Math.min(duration, Math.max(outStart, item.outEnd)).toFixed(3));
     return { ...item, start, end, inStart, inEnd, outStart, outEnd };
   });

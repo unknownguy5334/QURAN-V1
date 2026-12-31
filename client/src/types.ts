@@ -156,7 +156,7 @@ export const DEFAULT_RENDER_SETTINGS: RenderSettings = {
 
   animationType: 'fade',
   exitAnimation: 'fade-only',
-  transitionSeconds: 0.28,
+  transitionSeconds: 0.46,
   motionDistancePx: 0,
 };
 

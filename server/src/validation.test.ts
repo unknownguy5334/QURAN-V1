@@ -591,7 +591,7 @@ test('Quote/delimiter invariant distinguishes canonical cross-verse quotes from 
   assert.ok(corruptedReport.quoteAudit?.syntheticUnpairedRefs.includes('36:59'));
 });
 
-test('Default fade/fade-only transitions hold verses continuously and crossfade smoothly with zero dip-to-black', () => {
+test('Benchmark fade/fade-only matches measured 0.222s linear dip-to-black with zero overlap and closing fade-out', () => {
   const timings = buildAnimatedOverlayTimings(
     [
       { id: 'a', surah: 23, ayah: 115, start: 0.5, end: 3.0, arabic: 'a', english: 'a' },
@@ -603,15 +603,14 @@ test('Default fade/fade-only transitions hold verses continuously and crossfade 
     'fade-only',
   );
   assert.equal(timings.length, 2);
-  assert.ok(timings[0].inEnd - timings[0].inStart > 0 && timings[0].inEnd - timings[0].inStart <= 0.081);
-  assert.equal(timings[0].end, 5.0);
-  assert.equal(timings[0].outStart, 5.0);
-  assert.ok(timings[0].outEnd > 5.0 && timings[0].outEnd <= 5.32);
+  assert.ok(Math.abs((timings[0].inEnd - timings[0].inStart) - 0.222) <= 0.005);
+  assert.ok(Math.abs((timings[0].outEnd - timings[0].outStart) - 0.222) <= 0.005);
+  assert.equal(timings[0].outEnd, 5.0);
   assert.equal(timings[1].inStart, 5.0);
-  assert.equal(timings[1].inEnd, timings[0].outEnd);
-  assert.equal(timings[1].end, 11.0);
-  assert.equal(timings[1].outStart, 11.0);
+  assert.ok(Math.abs((timings[1].inEnd - timings[1].inStart) - 0.222) <= 0.005);
   assert.equal(timings[1].outEnd, 11.0);
+  assert.ok(Math.abs((timings[1].outEnd - timings[1].outStart) - 0.222) <= 0.005);
+  assert.ok(timings[0].outEnd <= timings[1].inStart);
 });
 
 

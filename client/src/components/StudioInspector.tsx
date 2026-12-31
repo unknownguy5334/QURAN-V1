@@ -158,7 +158,10 @@ export function StudioInspector({
                 role="radio"
                 aria-checked={backgroundMode === 'original'}
                 className={backgroundMode === 'original' ? 'active' : ''}
-                onClick={() => onChangeBackgroundMode('original')}
+                onClick={() => {
+                  onChangeBackgroundMode('original');
+                  onChangeSettings({ ...settings, animationType: 'fade', exitAnimation: 'fade-only', transitionSeconds: 0.46, motionDistancePx: 0 });
+                }}
               >
                 Original
               </button>
@@ -167,7 +170,10 @@ export function StudioInspector({
                 role="radio"
                 aria-checked={backgroundMode === 'black'}
                 className={backgroundMode === 'black' ? 'active' : ''}
-                onClick={() => onChangeBackgroundMode('black')}
+                onClick={() => {
+                  onChangeBackgroundMode('black');
+                  onChangeSettings({ ...settings, animationType: 'fade', exitAnimation: 'fade-only', transitionSeconds: 0.46, motionDistancePx: 0 });
+                }}
               >
                 Black 9:16
               </button>

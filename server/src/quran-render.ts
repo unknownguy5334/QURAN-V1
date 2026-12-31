@@ -173,7 +173,7 @@ export const DEFAULT_RENDER_SETTINGS: RenderSettings = {
 
   animationType: 'fade',
   exitAnimation: 'fade-only',
-  transitionSeconds: 0.28,
+  transitionSeconds: 0.46,
   motionDistancePx: 0,
 };
 
@@ -922,9 +922,14 @@ function buildSegmentSvg(args: {
 
   const enFontFamily = settings.englishFontStyle === 'regular'
     ? `'Noto Sans', 'Liberation Sans', 'DejaVu Sans', sans-serif`
-    : `'QuranicInter 18pt', 'Noto Sans', 'DejaVu Sans', sans-serif`;
+    : `'Inter 18pt', 'Noto Sans', 'DejaVu Sans', sans-serif`;
   const enFontStyle = settings.englishFontStyle === 'regular' ? 'normal' : 'italic';
   const letterSpacingAttr = Math.abs(enLetterSpacing) > 0.02 ? ` letter-spacing="${enLetterSpacing}px"` : '';
+  // Exact benchmark ink stroke weight measured visually & mathematically against BENCHMARK_CORRECT_VIDEO_ac81ca4e.mp4 (1280x960: Arabic +1.60px, English +1.00px)
+  const arInkStroke = 1.20 * resolutionScale;
+  const enInkStroke = (settings.englishFontStyle === 'regular' ? 0.35 : 0.75) * resolutionScale;
+  const arInkAttrs = `stroke="${arFillHex}" stroke-width="${arInkStroke.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round" paint-order="stroke fill"`;
+  const enInkAttrs = `stroke="${enFillHex}" stroke-width="${enInkStroke.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round" paint-order="stroke fill"`;
 
   let y = top;
   if (includeArabic) {
@@ -945,18 +950,17 @@ function buildSegmentSvg(args: {
       }
       if (useShadow && shadowStrength > 0.02) {
         textEls.push(
-          `<text x="${centerX}" y="${(cy + shadowOffsetY).toFixed(1)}" text-anchor="middle" dominant-baseline="central"${arFitTransform} font-family="'DigitalKhatt Madina Quranic AyahNum', 'DigitalKhatt Madina Quranic'" font-size="${arSize}" fill="rgba(0,0,0,${shadowAlpha})" filter="url(#textShadowBlur)" direction="rtl" xml:lang="ar">${renderedLine}</text>`,
+          `<text x="${centerX}" y="${(cy + shadowOffsetY).toFixed(1)}" text-anchor="middle" dominant-baseline="central"${arFitTransform} font-family="'DigitalKhatt Madina Quranic AyahNum', 'DigitalKhatt Madina Quranic'" font-size="${arSize}" fill="rgba(0,0,0,${shadowAlpha})" stroke="rgba(0,0,0,${shadowAlpha})" stroke-width="${arInkStroke.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round" paint-order="stroke fill" filter="url(#textShadowBlur)" direction="rtl" xml:lang="ar">${renderedLine}</text>`,
         );
       }
       if (useShadow && arStroke > 0.05) {
         textEls.push(
-          `<text x="${centerX}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central"${arFitTransform} font-family="'DigitalKhatt Madina Quranic AyahNum', 'DigitalKhatt Madina Quranic'" font-size="${arSize}" fill="${arFillHex}" stroke="rgba(0,0,0,${outlineAlpha})" stroke-width="${arStroke.toFixed(2)}" paint-order="stroke" direction="rtl" xml:lang="ar">${renderedLine}</text>`,
-        );
-      } else {
-        textEls.push(
-          `<text x="${centerX}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central"${arFitTransform} font-family="'DigitalKhatt Madina Quranic AyahNum', 'DigitalKhatt Madina Quranic'" font-size="${arSize}" fill="${arFillHex}" direction="rtl" xml:lang="ar">${renderedLine}</text>`,
+          `<text x="${centerX}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central"${arFitTransform} font-family="'DigitalKhatt Madina Quranic AyahNum', 'DigitalKhatt Madina Quranic'" font-size="${arSize}" fill="none" stroke="rgba(0,0,0,${outlineAlpha})" stroke-width="${(arStroke + arInkStroke).toFixed(2)}" stroke-linejoin="round" stroke-linecap="round" direction="rtl" xml:lang="ar">${renderedLine}</text>`,
         );
       }
+      textEls.push(
+        `<text x="${centerX}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central"${arFitTransform} font-family="'DigitalKhatt Madina Quranic AyahNum', 'DigitalKhatt Madina Quranic'" font-size="${arSize}" fill="${arFillHex}" ${arInkAttrs} direction="rtl" xml:lang="ar">${renderedLine}</text>`,
+      );
       y += arStep;
     }
   } else {
@@ -977,18 +981,17 @@ function buildSegmentSvg(args: {
       }
       if (useShadow && shadowStrength > 0.02) {
         textEls.push(
-          `<text x="${centerX}" y="${(cy + shadowOffsetY).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${enFontFamily}" font-style="${enFontStyle}" font-size="${enSize}"${letterSpacingAttr} fill="rgba(0,0,0,${shadowAlpha})" filter="url(#textShadowBlur)">${escapeXml(line)}</text>`,
+          `<text x="${centerX}" y="${(cy + shadowOffsetY).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${enFontFamily}" font-style="${enFontStyle}" font-size="${enSize}"${letterSpacingAttr} fill="rgba(0,0,0,${shadowAlpha})" stroke="rgba(0,0,0,${shadowAlpha})" stroke-width="${enInkStroke.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round" paint-order="stroke fill" filter="url(#textShadowBlur)">${escapeXml(line)}</text>`,
         );
       }
       if (useShadow && enStroke > 0.05) {
         textEls.push(
-          `<text x="${centerX}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${enFontFamily}" font-style="${enFontStyle}" font-size="${enSize}"${letterSpacingAttr} fill="${enFillHex}" stroke="rgba(0,0,0,${outlineAlpha})" stroke-width="${enStroke.toFixed(2)}" paint-order="stroke">${escapeXml(line)}</text>`,
-        );
-      } else {
-        textEls.push(
-          `<text x="${centerX}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${enFontFamily}" font-style="${enFontStyle}" font-size="${enSize}"${letterSpacingAttr} fill="${enFillHex}">${escapeXml(line)}</text>`,
+          `<text x="${centerX}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${enFontFamily}" font-style="${enFontStyle}" font-size="${enSize}"${letterSpacingAttr} fill="none" stroke="rgba(0,0,0,${outlineAlpha})" stroke-width="${(enStroke + enInkStroke).toFixed(2)}" stroke-linejoin="round" stroke-linecap="round">${escapeXml(line)}</text>`,
         );
       }
+      textEls.push(
+        `<text x="${centerX}" y="${cy.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family="${enFontFamily}" font-style="${enFontStyle}" font-size="${enSize}"${letterSpacingAttr} fill="${enFillHex}" ${enInkAttrs}>${escapeXml(line)}</text>`,
+      );
       y += enStep;
     }
   }
