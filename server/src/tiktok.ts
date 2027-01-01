@@ -256,6 +256,7 @@ export function createTikTokAuthRequest(accountId: ManagedTikTokAccountId): {
     state,
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
+    disable_auto_auth: '1',
   });
 
   return {

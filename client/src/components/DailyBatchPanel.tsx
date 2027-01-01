@@ -241,6 +241,20 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
         connectingAcctRef.current = null;
         return;
       }
+      const normalizedIncoming = (account.username || '').trim().toLowerCase();
+      const duplicateSlot = MANAGED_TIKTOK_ACCOUNTS.find((otherId) => {
+        if (otherId === accountId) return false;
+        const other = accounts[otherId];
+        if (!other?.connected) return false;
+        return (other.username || '').trim().toLowerCase() === normalizedIncoming && normalizedIncoming.length > 0;
+      });
+      if (duplicateSlot) {
+        setNotice({
+          type: 'error',
+          text: `@${account.username} is already connected to ${duplicateSlot}. Click "Switch TikTok account" (log out of tiktok.com) and try connecting ${accountId} again.`,
+        });
+        return;
+      }
       const preset = accounts[accountId]?.visualPreset || DEFAULT_ACCOUNT_PRESETS[accountId];
       setAccounts((prev) => ({
         ...prev,
@@ -651,6 +665,17 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
             </div>
           );
         })}
+      </div>
+      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 14 }}>
+        <a
+          href="https://www.tiktok.com/logout"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="editor-ghost-btn"
+          style={{ fontSize: 12, textDecoration: 'none' }}
+        >
+          Switch TikTok account (log out) ↗
+        </a>
       </div>
 
       {/* Mode & Action Controls */}

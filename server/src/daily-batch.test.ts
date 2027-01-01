@@ -12,6 +12,7 @@ import {
 } from './passage-picker.js';
 import { loadQuranIndex } from './quran.js';
 import {
+  createTikTokAuthRequest,
   sealTikTokTokenBundle,
   unsealTikTokTokenBundle,
 } from './tiktok.js';
@@ -219,5 +220,23 @@ test('all 4 Daily Batch presets share identical pure-white benchmark styling wit
     assert.equal(cfg.renderSettings.lineGapPx, spec.lineGapPx);
     assert.equal(cfg.renderSettings.verticalPositionPct, spec.verticalPositionPct);
     assert.equal(cfg.renderSettings.englishMaxWidthPct, spec.englishMaxWidthPct);
+  }
+});
+
+test('createTikTokAuthRequest sets disable_auto_auth=1 so multi-account connect always prompts', () => {
+  const prevKey = process.env.TIKTOK_CLIENT_KEY;
+  const prevSecret = process.env.TIKTOK_CLIENT_SECRET;
+  process.env.TIKTOK_CLIENT_KEY = 'test_client_key';
+  process.env.TIKTOK_CLIENT_SECRET = 'test_client_secret';
+  try {
+    const req = createTikTokAuthRequest('quranicdeen.2');
+    const url = new URL(req.url);
+    assert.equal(url.searchParams.get('disable_auto_auth'), '1');
+    assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
+  } finally {
+    if (prevKey === undefined) delete process.env.TIKTOK_CLIENT_KEY;
+    else process.env.TIKTOK_CLIENT_KEY = prevKey;
+    if (prevSecret === undefined) delete process.env.TIKTOK_CLIENT_SECRET;
+    else process.env.TIKTOK_CLIENT_SECRET = prevSecret;
   }
 });
