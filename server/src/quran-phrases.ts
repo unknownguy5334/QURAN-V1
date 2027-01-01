@@ -381,7 +381,7 @@ function boundaryScore(
     && arabicWords.length - (k + 1) >= 4
   ) {
     // After a verb+prepositional pronoun completes, a 4+ word prepositional phrase (e.g., وَأَنۢبَتۡنَا فِيهَا | مِن كُلِّ زَوۡجِۭ بَهِيجٖ) splits cleanly.
-    score += 36;
+    score += 46;
   } else if (
     !hasWaqf
     && hasTanwin
@@ -392,7 +392,7 @@ function boundaryScore(
     && /^ٱل|^ال/.test(afterNextBare)
   ) {
     // Split a 2-word coordinated construct tail after a completed tanwin clause (e.g., فَأَنۢبَتۡنَا بِهِۦ جَنَّـٰتٖ | وَحَبَّ ٱلۡحَصِيدِ).
-    score += 30;
+    score += 40;
   } else if (
     !hasWaqf
     && /^[وف][أإآ]/.test(nextBare)
@@ -448,15 +448,15 @@ export function chunkArabicPhraseIndices(
       else if (len === 6 && baseChars <= 34) spanScore += 60;
       else if (len === 6) spanScore += 18;
       else if (len === 2) spanScore += 22;
-      else if (len === 7 && baseChars <= 28 && widthAt60 <= safeMaxPx) spanScore += 56;
+      else if (len === 7 && baseChars <= 28 && widthAt60 <= safeMaxPx) spanScore += 40;
       else if (len === 7) spanScore -= 38;
       else spanScore -= 140;
 
       if (baseChars > 34) spanScore -= (baseChars - 34) * 5.0;
       if (baseChars > 42) spanScore -= 45;
-      // Strongly prefer phrases that render cleanly on ONE line at the locked font size without crowding or wrapping.
-      if (widthAtTarget <= safeMaxPx) spanScore += 26;
-      else spanScore -= (widthAtTarget - safeMaxPx) * 1.15;
+      // Only penalize phrases that overflow safe width at the locked font size; do not reward every
+      // split chunk with a positive bonus (which otherwise offsets the -54 split cost and cuts 6-word clauses in half).
+      if (widthAtTarget > safeMaxPx) spanScore -= (widthAtTarget - safeMaxPx) * 1.15;
 
       const splitBonus = start > 0 ? boundaryScore(arabicWords, start - 1, pauseAfterIndices) : 0;
       const total = dp[start] + spanScore + splitBonus;
@@ -753,6 +753,19 @@ const ARABIC_ENGLISH_ANCHORS: LexicalAnchor[] = [
   { id: 'revelation', arTokens: (t) => t.some((w) => /ايت|ايات/.test(w)), enPattern: /\b(?:revelations?|verses?)\b/i },
   { id: 'severe', arTokens: (t) => t.some((w) => /شديد/.test(w)), enPattern: /\bsevere\b/i },
   { id: 'torment', arTokens: (t) => t.some((w) => /عذاب/.test(w)), enPattern: /\b(?:torment|punishment)\b/i },
+  // Anchors for 21:87 (Dhun-Nun) and 3:26 (Sovereignty) to prevent clause-boundary drift.
+  { id: 'dhun_nun', arTokens: (t) => t.some((w) => /النون|نون/.test(w)), enPattern: /\bwhale\b/i },
+  { id: 'in_rage', arTokens: (t) => t.some((w) => /مغاضب/.test(w)), enPattern: /\brage\b/i },
+  { id: 'thought_restrain', arTokens: (t) => t.some((w) => /فظن|ظن/.test(w)), enPattern: /\bthinking\b/i },
+  { id: 'cried_out', arTokens: (t) => t.some((w) => /فنادي|نادي/.test(w)), enPattern: /\bcried\s+out\b/i },
+  { id: 'darkness', arTokens: (t) => t.some((w) => /ظلمت|ظلمات/.test(w)), enPattern: /\bdarkness(?:es)?\b/i },
+  { id: 'glory_be', arTokens: (t) => t.some((w) => /سبحنك|سبحانك/.test(w)), enPattern: /\bglory\s+be\s+to\s+you\b/i },
+  { id: 'wrongdoers', arTokens: (t) => t.some((w) => /ظلمين|ظالمين/.test(w)), enPattern: /\bwrongdoers\b/i },
+  { id: 'lord_authority', arTokens: (t) => t.some((w) => /^ملك$|^مالك$/.test(w)), enPattern: /\b(?:lord\s+over|sovereign|owner)\b/i },
+  { id: 'grant_authority', arTokens: (t) => t.some((w) => /توتي/.test(w)), enPattern: /\bgive\s+(?:authority|sovereignty|dominion)\b/i },
+  { id: 'remove_authority', arTokens: (t) => t.some((w) => /تنزع/.test(w)), enPattern: /\bremove\s+it\b|\btake\s+away\b/i },
+  { id: 'honor_humiliate', arTokens: (t) => t.some((w) => /تعز/.test(w)), enPattern: /\bhonou?r\b/i },
+  { id: 'humiliate', arTokens: (t) => t.some((w) => /تذل/.test(w)), enPattern: /\bhumiliat(?:e|es|ed|ing)\b/i },
   { id: 'retribution', arTokens: (t) => t.some((w) => /انتقام/.test(w)), enPattern: /\b(?:retribution|punishment)\b/i },
   { id: 'revealed', arTokens: (t) => t.some((w) => /نزل/.test(w)), enPattern: /\b(?:revealed|sent down)\b/i },
   { id: 'disbelieve', arTokens: (t) => t.some((w) => /كفر/.test(w)), enPattern: /\b(?:disbeliev\w*|reject\w*)\b/i },
@@ -1891,6 +1904,28 @@ function detectPauseIndices(
     }
   }
   return pauses;
+}
+
+export function isUnsafeArabicSplitBoundary(words: string[], splitIdx: number): boolean {
+  if (splitIdx <= 0 || splitIdx >= words.length) return true;
+  const lastWord = words[splitIdx - 1] || '';
+  const nextWord = words[splitIdx] || '';
+  const nextNorm = normalizeArabicToken(nextWord);
+  const hasWaqf = WAQF_MARK_RE.test(lastWord);
+  if (hasWaqf) return false;
+  if (!TANWIN_MARK_RE.test(lastWord) && isArabicBinderToken(lastWord)) return true;
+  if (isUncomplementedSubjectVerb(lastWord) && isVerbPrepositionalComplement(nextWord, lastWord)) return true;
+  if (isUncomplementedVerbForPrep(lastWord) && isVerbPrepositionalComplement(nextWord, lastWord)) return true;
+  if (isUncomplementedFiniteImperfectVerb(lastWord) && isImmediateNominalArgument(nextWord)) return true;
+  if (SPATIAL_PRONOUN_MODIFIER_RE.test(nextNorm)) return true;
+  // Do not split an indefinite noun/participle with tanwin from a short trailing dative/partitive preposition phrase (e.g. هُدٗى | لِّلنَّاسِ).
+  if (TANWIN_MARK_RE.test(lastWord) && /^(?:لل|من|في|علي|الي)/.test(nextNorm) && words.length - splitIdx <= 2) return true;
+  // Do not strand a construct head (idafa) like آلاء / رب / دين / أهل before its genitive noun.
+  const lastNorm = normalizeArabicToken(lastWord);
+  if (/^(?:الاء|ءالاء|اية|ءاية|ايات|ءايات|سبيل|اهل|اصحاب|ذو|ذي|ذات|كل|بعض|غير|مثل|عند|بين|فوق|تحت|دون|نعمت|رحمت)$/.test(lastNorm)) {
+    return true;
+  }
+  return false;
 }
 
 function mergeUnsafeArabicConstructBoundaries(chunks: PhraseRange[], words: string[]): PhraseRange[] {

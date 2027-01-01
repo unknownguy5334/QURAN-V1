@@ -556,6 +556,40 @@ export function buildVideoOriginAudioFilter(
   return parts.join(',');
 }
 
+/**
+ * Extends video origin audio filter with a pitch-shift + subtle spectral EQ
+ * anti-fingerprinting chain while keeping exact sample timing locked to the
+ * video clock (tempo=1.0, no echo tail, final apad/atrim clamp after rubberband).
+ */
+export function buildAntiFingerprintAudioFilter(
+  videoStartSec = 0,
+  audioStartSec = 0,
+  totalDurationSec?: number,
+): string {
+  const vStart = Number.isFinite(videoStartSec) ? videoStartSec : 0;
+  const aStart = Number.isFinite(audioStartSec) ? audioStartSec : 0;
+  const delta = aStart - vStart;
+  const parts: string[] = [];
+  if (delta < -0.002) {
+    parts.push(`atrim=start=${(-delta).toFixed(6)}`, 'asetpts=PTS-STARTPTS');
+  } else if (Math.abs(vStart) > 0.002) {
+    parts.push(`asetpts=PTS${vStart > 0 ? `-${vStart.toFixed(6)}` : `+${(-vStart).toFixed(6)}`}/TB`);
+  }
+  parts.push(
+    'aresample=async=1:first_pts=0',
+    'rubberband=pitch=1.04:tempo=1.0:transients=smooth:window=short',
+    'highpass=f=80',
+    'lowpass=f=14000',
+    'equalizer=f=3000:width_type=o:width=1:g=-1.5',
+    'aresample=async=1:first_pts=0',
+  );
+  if (typeof totalDurationSec === 'number' && Number.isFinite(totalDurationSec) && totalDurationSec > 0) {
+    const durStr = totalDurationSec.toFixed(6);
+    parts.push(`apad=whole_dur=${durStr}`, `atrim=start=0:end=${durStr}`, 'asetpts=PTS-STARTPTS');
+  }
+  return parts.join(',');
+}
+
 export interface BaseFilterOptions {
   colorInfo?: SourceColorInfo;
   width?: number;
@@ -930,9 +964,13 @@ function buildSegmentSvg(args: {
     : `'Inter 18pt', 'Noto Sans', 'DejaVu Sans', sans-serif`;
   const enFontStyle = settings.englishFontStyle === 'regular' ? 'normal' : 'italic';
   const letterSpacingAttr = Math.abs(enLetterSpacing) > 0.02 ? ` letter-spacing="${enLetterSpacing}px"` : '';
-  // Exact benchmark ink stroke weight measured visually & mathematically against BENCHMARK_CORRECT_VIDEO_ac81ca4e.mp4 (1280x960: Arabic +1.60px, English +1.00px)
-  const arInkStroke = 1.20 * resolutionScale;
-  const enInkStroke = (settings.englishFontStyle === 'regular' ? 0.35 : 0.75) * resolutionScale;
+  // Proportional ink stroke weight calibrated to BENCHMARK_CORRECT_VIDEO_ac81ca4e.mp4
+  // (1280x960 reference: arSize=69px -> +1.60px, enSize=38px italic -> +1.00px) so smaller
+  // portrait captions (e.g. 54px/30px on 1080x1920) stay crisp instead of bloated.
+  const arInkStroke = 1.60 * (arSize / 69);
+  const enInkStroke = settings.englishFontStyle === 'regular'
+    ? 0.35 * (enSize / 28.5)
+    : 1.00 * (enSize / 38);
   const arInkAttrs = `stroke="${arFillHex}" stroke-width="${arInkStroke.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round" paint-order="stroke fill"`;
   const enInkAttrs = `stroke="${enFillHex}" stroke-width="${enInkStroke.toFixed(2)}" stroke-linejoin="round" stroke-linecap="round" paint-order="stroke fill"`;
 
@@ -940,7 +978,9 @@ function buildSegmentSvg(args: {
   if (includeArabic) {
     for (const [lineIndex, line] of arLines.entries()) {
       const cy = y + arStep / 2;
-      const renderedLine = escapeXml(formatArabicForDigitalKhatt(line));
+      // DigitalKhatt's ASCII space advance is narrow in librsvg and ignores SVG word-spacing for RTL Arabic;
+      // pairing ASCII space with U+2009 thin space keeps non-joining letters cleanly separated.
+      const renderedLine = escapeXml(formatArabicForDigitalKhatt(line).replace(/ /g, ' \u2009'));
       const fitScale = arLineScaleX[lineIndex] ?? 1;
       const arFitTransform = fitScale < 0.9999
         ? ` transform="translate(${centerX} 0) scale(${fitScale.toFixed(4)} 1) translate(${-centerX} 0)"`
@@ -1942,7 +1982,7 @@ export async function renderQuranVideo(args: {
       const sourceVideoStartSec = colorInfo?.videoStartSec ?? 0;
       const sourceAudioStartSec = colorInfo?.audioStartSec ?? 0;
       const durStr = args.duration.toFixed(6);
-      const audioPtsShiftFilter = buildVideoOriginAudioFilter(sourceVideoStartSec, sourceAudioStartSec, args.duration);
+      const audioPtsShiftFilter = buildAntiFingerprintAudioFilter(sourceVideoStartSec, sourceAudioStartSec, args.duration);
       ffmpegArgs.push(
         '-filter_complex', filter,
         '-map', '[outv]', '-map', '0:a:0',
@@ -2068,7 +2108,7 @@ export async function renderQuranVideo(args: {
 
       await fs.writeFile(concatListPath, concatLines.join('\n') + '\n', 'utf8');
       const durStr = args.duration.toFixed(6);
-      const concatAudioFilter = buildVideoOriginAudioFilter(sourceVideoStartSec, sourceAudioStartSec, args.duration);
+      const concatAudioFilter = buildAntiFingerprintAudioFilter(sourceVideoStartSec, sourceAudioStartSec, args.duration);
       await run(
         'ffmpeg',
         [

@@ -4,7 +4,13 @@ import fsSync from 'node:fs';
 import path from 'node:path';
 import { PROJECT_DIR } from './config.js';
 import type { QuranAyahSegment, QuranIndex } from './quran.js';
-import { QURAN_PHRASE_ALIGNMENT_VERSION, segmentAyahsIntoPhrases } from './quran-phrases.js';
+import {
+  alignEnglishToArabicChunks,
+  isUnsafeArabicSplitBoundary,
+  QURAN_PHRASE_ALIGNMENT_VERSION,
+  segmentAyahsIntoPhrases,
+  validateVersePhraseList,
+} from './quran-phrases.js';
 import {
   computeRenderDimensions,
   DEFAULT_RENDER_SETTINGS,
@@ -15,7 +21,7 @@ import {
 } from './quran-render.js';
 import { computeSegmentTextLayout, estimateArabicWidthPx, getTikTokSafeFrame, toArabicIndicDigits } from './text-layout.js';
 import { alignAndCrossValidateWithMfa } from './alignment-cross-validator.js';
-import { isMfaRuntimeAvailable } from './mfa-client.js';
+import { detectSpeechIntervals } from './gemini.js';
 import { run } from './utils.js';
 import { getCleanHafsReciterPool, type CleanReciter } from './reciters.js';
 import {
@@ -339,11 +345,11 @@ async function prepareFromQuranComTimestamped(args: {
   tempFiles.push(fullMp3, wavPath);
 
   await downloadAudioFile(audioUrl, fullMp3);
+  // Decode from start and trim via audio filter (not MP3 input -ss) for sample-accurate cuts on VBR MP3s.
   await run('ffmpeg', [
     '-y',
-    '-ss', sliceStartSec.toFixed(3),
-    '-to', sliceEndSec.toFixed(3),
     '-i', fullMp3,
+    '-af', `atrim=start=${sliceStartSec.toFixed(3)}:end=${sliceEndSec.toFixed(3)},asetpts=PTS-STARTPTS,aresample=async=1:first_pts=0`,
     '-ac', '1',
     '-ar', '16000',
     '-c:a', 'pcm_s16le',
@@ -383,23 +389,24 @@ async function prepareFromQuranComTimestamped(args: {
     };
   });
 
-  // Always prefer our own local MFA Quran Hafs forced-aligner for authoritative word & verse timing.
+  // Always run acoustic cross-validation: uses MFA Quran Hafs when installed,
+  // or its built-in 16 kHz PCM local phonetic Viterbi forced aligner otherwise.
   let usedMfa = false;
-  if (isMfaRuntimeAvailable()) {
-    try {
-      const mfa = await alignAndCrossValidateWithMfa({
-        segments: rawSegments,
-        quranIndex,
-        wavPath,
-        durationSec: actualDuration,
-      });
-      if (mfa.segments.length) {
-        rawSegments = mfa.segments;
-        usedMfa = true;
-      }
-    } catch {
-      // Keep seed window boundaries only if local MFA rejects a clip transiently
+  try {
+    const speechIntervals = await detectSpeechIntervals(wavPath, actualDuration);
+    const mfa = await alignAndCrossValidateWithMfa({
+      segments: rawSegments,
+      quranIndex,
+      wavPath,
+      durationSec: actualDuration,
+      speechIntervals,
+    });
+    if (mfa.segments.length) {
+      rawSegments = mfa.segments;
+      usedMfa = mfa.report.provider === 'tajweedformer-v4+mfa-quran-hafs';
     }
+  } catch {
+    // Keep seed window boundaries only if acoustic alignment rejects a clip transiently
   }
 
   return { wavPath, durationSec: actualDuration, rawSegments, tempFiles, usedMfa };
@@ -413,7 +420,7 @@ async function prepareFromQuranComAyah(args: {
 }): Promise<PreparedAudioAndSegments> {
   const { reciter, passage, quranIndex, tempDir } = args;
   const tempFiles: string[] = [];
-  const ayahMp3s: string[] = [];
+  const ayahWavs: string[] = [];
   const ayahDurations: number[] = [];
 
   for (let a = passage.ayahStart; a <= passage.ayahEnd; a++) {
@@ -424,18 +431,29 @@ async function prepareFromQuranComAyah(args: {
     const rawUrl = json.audio_files?.[0]?.url;
     if (!rawUrl) throw new Error(`No audio URL returned for ${passage.surah}:${a}.`);
     const fullUrl = normalizeAudioUrlFromQuranCom(rawUrl);
-    const dest = path.join(tempDir, `ayah-${passage.surah}-${a}.mp3`);
-    tempFiles.push(dest);
-    await downloadAudioFile(fullUrl, dest);
-    const dur = await probeDurationSec(dest);
-    ayahMp3s.push(dest);
+    const destMp3 = path.join(tempDir, `ayah-${passage.surah}-${a}.mp3`);
+    const destWav = path.join(tempDir, `ayah-${passage.surah}-${a}.wav`);
+    tempFiles.push(destMp3, destWav);
+    await downloadAudioFile(fullUrl, destMp3);
+    // Decode each MP3 to 16 kHz mono PCM WAV before probing & concatenating so encoder padding never drifts.
+    await run('ffmpeg', [
+      '-y',
+      '-i', destMp3,
+      '-af', 'aresample=async=1:first_pts=0',
+      '-ac', '1',
+      '-ar', '16000',
+      '-c:a', 'pcm_s16le',
+      destWav,
+    ], { timeoutMs: 45_000 });
+    const dur = await probeDurationSec(destWav);
+    ayahWavs.push(destWav);
     ayahDurations.push(dur);
   }
 
   const concatPath = path.join(tempDir, 'ayahs.txt');
   const wavPath = path.join(tempDir, 'recitation.wav');
   tempFiles.push(concatPath, wavPath);
-  const lines = ayahMp3s.map((f) => `file '${f.replace(/'/g, "'\\''")}'`);
+  const lines = ayahWavs.map((f) => `file '${f.replace(/'/g, "'\\''")}'`);
   await fs.writeFile(concatPath, lines.join('\n') + '\n', 'utf8');
 
   await run('ffmpeg', [
@@ -443,9 +461,9 @@ async function prepareFromQuranComAyah(args: {
     '-f', 'concat',
     '-safe', '0',
     '-i', concatPath,
-    '-ac', '1',
-    '-ar', '16000',
     '-c:a', 'pcm_s16le',
+    '-ar', '16000',
+    '-ac', '1',
     wavPath,
   ], { timeoutMs: 60_000 });
 
@@ -473,21 +491,21 @@ async function prepareFromQuranComAyah(args: {
   });
 
   let usedMfa = false;
-  if (isMfaRuntimeAvailable()) {
-    try {
-      const mfa = await alignAndCrossValidateWithMfa({
-        segments: rawSegments,
-        quranIndex,
-        wavPath,
-        durationSec: actualDuration,
-      });
-      if (mfa.segments.length) {
-        rawSegments = mfa.segments;
-        usedMfa = true;
-      }
-    } catch {
-      // Keep exact per-ayah boundaries from individual ayah files if MFA fails transiently
+  try {
+    const speechIntervals = await detectSpeechIntervals(wavPath, actualDuration);
+    const mfa = await alignAndCrossValidateWithMfa({
+      segments: rawSegments,
+      quranIndex,
+      wavPath,
+      durationSec: actualDuration,
+      speechIntervals,
+    });
+    if (mfa.segments.length) {
+      rawSegments = mfa.segments;
+      usedMfa = mfa.report.provider === 'tajweedformer-v4+mfa-quran-hafs';
     }
+  } catch {
+    // Keep exact per-ayah PCM boundaries from individual ayah files if alignment fails transiently
   }
 
   return { wavPath, durationSec: actualDuration, rawSegments, tempFiles, usedMfa };
@@ -530,44 +548,83 @@ async function prepareFromQuranicAudio(args: {
     totalWords += count;
   }
 
-  let cursor = 0;
-  let rawSegments: QuranAyahSegment[] = ayahTokens.map((entry, idx) => {
-    const v = quranIndex.byRef.get(`${passage.surah}:${entry.ayah}`)!;
-    const span = (entry.words / Math.max(1, totalWords)) * actualDuration;
-    const start = cursor;
-    const end = idx === ayahTokens.length - 1 ? actualDuration : Math.min(actualDuration, start + span);
-    cursor = end;
-    return {
-      id: `seg-${passage.surah}-${entry.ayah}`,
-      surah: passage.surah,
-      ayah: entry.ayah,
-      start,
-      end,
-      arabic: v.arabic,
-      english: v.english,
-      confidence: 0.9,
-      source: 'transcript-alignment',
-      isAyahEnd: true,
-      alignmentProvider: 'quranicaudio-proportional',
-    };
-  });
+  const speechIntervals = await detectSpeechIntervals(wavPath, actualDuration);
+  // Most full-surah MP3s (except Surah 1 Al-Fatihah and Surah 9 At-Tawbah) begin with a standalone Bismillah.
+  // Detect and skip that leading Bismillah segment so verse 1 never renders over the Bismillah.
+  let activeIntervals = speechIntervals;
+  if (passage.surah !== 1 && passage.surah !== 9 && speechIntervals.length >= 2) {
+    const first = speechIntervals[0];
+    const second = speechIntervals[1];
+    const firstDur = first.end - first.start;
+    const gapAfterFirst = second.start - first.end;
+    const matchesAyahCountPlusBismillah = speechIntervals.length === ayahTokens.length + 1;
+    const looksLikeBismillah = first.start < 3.5 && firstDur >= 1.8 && firstDur <= 9.5 && gapAfterFirst >= 0.35;
+    if (matchesAyahCountPlusBismillah || looksLikeBismillah) {
+      activeIntervals = speechIntervals.slice(1);
+    }
+  }
+
+  let rawSegments: QuranAyahSegment[];
+  if (activeIntervals.length === ayahTokens.length) {
+    rawSegments = ayahTokens.map((entry, idx) => {
+      const v = quranIndex.byRef.get(`${passage.surah}:${entry.ayah}`)!;
+      const iv = activeIntervals[idx];
+      return {
+        id: `seg-${passage.surah}-${entry.ayah}`,
+        surah: passage.surah,
+        ayah: entry.ayah,
+        start: Math.max(0, iv.start),
+        end: Math.min(actualDuration, Math.max(iv.start + 0.3, iv.end)),
+        arabic: v.arabic,
+        english: v.english,
+        confidence: 0.94,
+        source: 'transcript-alignment',
+        isAyahEnd: true,
+        alignmentProvider: 'quranicaudio-speech-interval',
+      };
+    });
+  } else {
+    const contentStart = activeIntervals.length ? activeIntervals[0].start : 0;
+    const contentEnd = activeIntervals.length ? activeIntervals[activeIntervals.length - 1].end : actualDuration;
+    const contentSpan = Math.max(1, contentEnd - contentStart);
+    let cursor = contentStart;
+    rawSegments = ayahTokens.map((entry, idx) => {
+      const v = quranIndex.byRef.get(`${passage.surah}:${entry.ayah}`)!;
+      const span = (entry.words / Math.max(1, totalWords)) * contentSpan;
+      const start = cursor;
+      const end = idx === ayahTokens.length - 1 ? contentEnd : Math.min(contentEnd, start + span);
+      cursor = end;
+      return {
+        id: `seg-${passage.surah}-${entry.ayah}`,
+        surah: passage.surah,
+        ayah: entry.ayah,
+        start,
+        end,
+        arabic: v.arabic,
+        english: v.english,
+        confidence: 0.9,
+        source: 'transcript-alignment',
+        isAyahEnd: true,
+        alignmentProvider: 'quranicaudio-proportional',
+      };
+    });
+  }
 
   let usedMfa = false;
-  if (isMfaRuntimeAvailable()) {
-    try {
-      const mfa = await alignAndCrossValidateWithMfa({
-        segments: rawSegments,
-        quranIndex,
-        wavPath,
-        durationSec: actualDuration,
-      });
-      if (mfa.segments.length) {
-        rawSegments = mfa.segments;
-        usedMfa = true;
-      }
-    } catch {
-      // Proportional fallback keeps batch progressing when MFA is unavailable or rejects clip
+  try {
+    const mfa = await alignAndCrossValidateWithMfa({
+      segments: rawSegments,
+      quranIndex,
+      wavPath,
+      durationSec: actualDuration,
+      speechIntervals: activeIntervals,
+    });
+    if (mfa.segments.length) {
+      rawSegments = mfa.segments;
+      usedMfa = mfa.report.provider === 'tajweedformer-v4+mfa-quran-hafs';
     }
+  } catch {
+    // Keep speech-interval / proportional boundaries only if alignment rejects clip transiently
   }
 
   return { wavPath, durationSec: actualDuration, rawSegments, tempFiles, usedMfa };
@@ -957,14 +1014,13 @@ export function enforceFixedFontPhraseSplits(
     });
     const tooWideAr = arWidth > maxArW && words.length >= 2;
     const tooTallEn = layout.enLines.length > 3 && words.length >= 4 && seg.english.trim().split(/\s+/).length >= 6;
-    if ((!tooWideAr && !tooTallEn) || depth >= maxDepth || seg.end - seg.start < 1.0) {
+    // Enforce >= 1.7s total so neither resulting caption becomes a sub-0.85s flash.
+    if ((!tooWideAr && !tooTallEn) || depth >= maxDepth || seg.end - seg.start < 1.7) {
       return [seg];
     }
 
-    // Pick balanced Arabic split index near midpoint, favoring waqf/clause marks.
-    const mid = Math.max(1, Math.min(words.length - 1, Math.floor(words.length / 2)));
-    let splitIdx = mid;
-    let bestScore = Infinity;
+    // Score every Arabic split index using syntax safety rules, balance, and waqf marks.
+    const candidates: Array<{ idx: number; score: number }> = [];
     for (let i = 1; i < words.length; i++) {
       const wLeft = estimateArabicWidthPx(words.slice(0, i).join(' '), fixedArSize);
       const rightStr = seg.isAyahEnd !== false
@@ -974,30 +1030,71 @@ export function enforceFixedFontPhraseSplits(
       let score = Math.abs(wLeft - wRight);
       if (/[\u06D6-\u06DC]$/.test(words[i - 1])) score -= 180;
       if (i === 1 || words.length - i === 1) score += 260;
-      if (score < bestScore) {
-        bestScore = score;
-        splitIdx = i;
+      if (isUnsafeArabicSplitBoundary(words, i)) score += 10000;
+      candidates.push({ idx: i, score });
+    }
+    candidates.sort((a, b) => a.score - b.score);
+
+    // Pick the best candidate whose English translation aligns semantically and passes validation.
+    // Never fall back to blind word-count English slicing that shifts clauses across Arabic boundaries.
+    let chosenSplitIdx = -1;
+    let chosenEnPair: [string, string] | null = null;
+    for (const cand of candidates) {
+      if (cand.score >= 10000 && arWidth <= maxArW * 1.15) continue;
+      const chunks = [
+        { startIdx: 0, endIdx: cand.idx - 1 },
+        { startIdx: cand.idx, endIdx: words.length - 1 },
+      ];
+      try {
+        const aligned = alignEnglishToArabicChunks(seg.english, words, chunks, words.length, 0);
+        if (aligned.length === 2 && aligned[0].trim() && aligned[1].trim()) {
+          const check = validateVersePhraseList(
+            [
+              { arabic: words.slice(0, cand.idx).join(' '), english: aligned[0] },
+              { arabic: words.slice(cand.idx).join(' '), english: aligned[1] },
+            ],
+            seg.english,
+            { isPartial: false },
+          );
+          if (check.ok) {
+            chosenSplitIdx = cand.idx;
+            chosenEnPair = [aligned[0].trim(), aligned[1].trim()];
+            break;
+          }
+        }
+      } catch {
+        // Try next candidate split boundary
       }
     }
 
-    const leftWords = words.slice(0, splitIdx);
-    const rightWords = words.slice(splitIdx);
-    const ratio = splitIdx / words.length;
+    if (chosenSplitIdx < 0 || !chosenEnPair) {
+      // If no syntactically safe & semantically verified split exists, keep the phrase intact
+      // unless it severely overflows (>15% beyond safe width), in which case use the best safe punctuation boundary.
+      if (arWidth <= maxArW * 1.15 || !candidates.length) {
+        return [seg];
+      }
+      chosenSplitIdx = candidates[0].idx;
+      chosenEnPair = splitEnglishWordsBalanced(seg.english, chosenSplitIdx / words.length);
+    }
+
+    const leftWords = words.slice(0, chosenSplitIdx);
+    const rightWords = words.slice(chosenSplitIdx);
+    const ratio = chosenSplitIdx / words.length;
     const wordStart = seg.verseWordStart ?? 0;
 
     // Prefer exact word timing split boundary if present, else proportional timing.
     let splitTime = seg.start + (seg.end - seg.start) * ratio;
     const wt = seg.wordTimings;
     if (Array.isArray(wt) && wt.length > 0) {
-      const boundaryPos = wordStart + splitIdx;
+      const boundaryPos = wordStart + chosenSplitIdx;
       const rightHit = wt.find((w) => w.versePos >= boundaryPos);
-      if (rightHit && rightHit.start > seg.start + 0.35 && rightHit.start < seg.end - 0.35) {
+      if (rightHit && rightHit.start > seg.start + 0.85 && rightHit.start < seg.end - 0.85) {
         splitTime = rightHit.start;
       }
     }
-    splitTime = Number(Math.max(seg.start + 0.4, Math.min(seg.end - 0.4, splitTime)).toFixed(3));
+    splitTime = Number(Math.max(seg.start + 0.85, Math.min(seg.end - 0.85, splitTime)).toFixed(3));
 
-    const [enLeft, enRight] = splitEnglishWordsBalanced(seg.english, ratio);
+    const [enLeft, enRight] = chosenEnPair;
     const leftSeg: QuranAyahSegment = {
       ...seg,
       id: `${seg.id}-a`,
@@ -1006,8 +1103,8 @@ export function enforceFixedFontPhraseSplits(
       start: seg.start,
       end: splitTime,
       isAyahEnd: false,
-      verseWordEnd: wordStart + splitIdx - 1,
-      wordTimings: wt?.filter((w) => w.versePos < wordStart + splitIdx),
+      verseWordEnd: wordStart + chosenSplitIdx - 1,
+      wordTimings: wt?.filter((w) => w.versePos < wordStart + chosenSplitIdx),
     };
     const rightSeg: QuranAyahSegment = {
       ...seg,
@@ -1017,8 +1114,8 @@ export function enforceFixedFontPhraseSplits(
       start: splitTime,
       end: seg.end,
       isAyahEnd: seg.isAyahEnd,
-      verseWordStart: wordStart + splitIdx,
-      wordTimings: wt?.filter((w) => w.versePos >= wordStart + splitIdx),
+      verseWordStart: wordStart + chosenSplitIdx,
+      wordTimings: wt?.filter((w) => w.versePos >= wordStart + chosenSplitIdx),
     };
     return [...splitRecursive(leftSeg, depth + 1), ...splitRecursive(rightSeg, depth + 1)];
   };
