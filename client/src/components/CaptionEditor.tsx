@@ -573,13 +573,15 @@ export function CaptionEditor({
                   onChange={(e) => setBgMode(e.target.value as BackgroundMode)}
                 >
                   <option value="black-4-3">Pure Black 4:3 (1280×960)</option>
+                  <option value="black-3-2">Pure Black 3:2 (1440×960)</option>
+                  <option value="black-16-9">Pure Black 16:9 (1920×1080)</option>
                   <option value="black">Pure Black 9:16 (1080×1920)</option>
                   <option value="original">Original background</option>
                 </select>
               </div>
               {selectedProject.isTemplate && bgMode === 'original' && (
                 <p className="editor-note">
-                  This template already has captions on its black video track. Use Pure Black 4:3 or 9:16 when re-rendering for clean text.
+                  This template already has captions on its black video track. Use a Pure Black format when re-rendering for clean text.
                 </p>
               )}
 

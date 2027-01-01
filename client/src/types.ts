@@ -160,10 +160,10 @@ export const DEFAULT_RENDER_SETTINGS: RenderSettings = {
   motionDistancePx: 0,
 };
 
-export type BackgroundMode = 'original' | 'black' | 'black-4-3';
+export type BackgroundMode = 'original' | 'black' | 'black-16-9' | 'black-3-2' | 'black-4-3';
 
 export function isBlackBackgroundMode(mode: BackgroundMode | string | undefined): boolean {
-  return mode === 'black' || mode === 'black-4-3';
+  return mode === 'black' || mode === 'black-16-9' || mode === 'black-3-2' || mode === 'black-4-3';
 }
 
 export const BENCHMARK_4_3_SETTINGS: RenderSettings = {
@@ -200,6 +200,15 @@ export const BENCHMARK_4_3_SETTINGS: RenderSettings = {
   exitAnimation: 'fade-only',
   transitionSeconds: 0.46,
   motionDistancePx: 0,
+};
+
+export const BENCHMARK_9_16_SETTINGS: RenderSettings = {
+  ...BENCHMARK_4_3_SETTINGS,
+  arabicSizeScale: 1.24,
+  englishSizeScale: 0.64,
+  lineGapPx: 30,
+  verticalPositionPct: 45,
+  englishMaxWidthPct: 68,
 };
 
 export type PresetCategory = 'moody' | 'dreamy' | 'film' | 'editorial' | 'custom';

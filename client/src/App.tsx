@@ -3,9 +3,10 @@ import { cancelProject, createProject, deleteProject, fetchProjectMp4Blob, getHe
 import { LiveRecitationPanel } from './components/LiveRecitationPanel';
 import { TestingStudio } from './components/TestingStudio';
 import { CaptionEditor } from './components/CaptionEditor';
+import { DailyBatchPanel } from './components/DailyBatchPanel';
 import { recognizeAudioUrlWithTajweedFormer } from './lib/tajweedRecognition';
 import { formatTajweedDiagnosticMessage, isEmbeddedInParentFrame, isQuranLabConfigured, prefetchQuranLabModel } from './lib/quranlab';
-import { ANIMATION_OPTIONS, BENCHMARK_4_3_SETTINGS, DEFAULT_RENDER_SETTINGS, STYLE_PRESETS, type BackgroundMode, type Project, type RenderSettings } from './types';
+import { ANIMATION_OPTIONS, BENCHMARK_4_3_SETTINGS, BENCHMARK_9_16_SETTINGS, DEFAULT_RENDER_SETTINGS, STYLE_PRESETS, type BackgroundMode, type Project, type RenderSettings } from './types';
 import { settingsEqual } from './lib/fxMath';
 import { formatArabicForDigitalKhatt } from './lib/textLayout';
 
@@ -66,9 +67,10 @@ function QuranCreatorApp() {
       return false;
     }
   });
-  const [workspaceView, setWorkspaceView] = useState<'creator' | 'editor' | 'recite' | 'studio'>(() => {
+  const [workspaceView, setWorkspaceView] = useState<'creator' | 'editor' | 'recite' | 'studio' | 'batch'>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
+      if (params.get('tab') === 'batch') return 'batch';
       if (params.has('quranlab-sample') || params.get('tab') === 'recite') return 'recite';
       if (params.get('tab') === 'editor') return 'editor';
       return params.get('studio') === '1' || params.get('tab') === 'studio' ? 'studio' : 'creator';
@@ -374,7 +376,7 @@ function QuranCreatorApp() {
         <div className="hero-features"><span><b>01</b> Detect the Ayah</span><span><b>02</b> Match the Quran text</span><span><b>03</b> Render your video</span></div>
       </section>
 
-      <div className="workspace-switcher workspace-switcher-4" role="tablist" aria-label="Workspace mode">
+      <div className="workspace-switcher workspace-switcher-5" role="tablist" aria-label="Workspace mode">
         <button
           type="button"
           role="tab"
@@ -411,6 +413,15 @@ function QuranCreatorApp() {
         >
           Style Studio
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={workspaceView === 'batch'}
+          className={`workspace-tab ${workspaceView === 'batch' ? 'active' : ''}`}
+          onClick={() => setWorkspaceView('batch')}
+        >
+          Daily Batch
+        </button>
       </div>
 
       {workspaceView === 'studio' && notice && <div className={`notice ${notice.type}`} role="status" style={{ maxWidth: 980, margin: '0 auto 14px' }}><span>{notice.type === 'error' ? '!' : notice.type === 'success' ? '✓' : 'i'}</span>{notice.text}<button type="button" onClick={() => setNotice(null)}>×</button></div>}
@@ -435,6 +446,25 @@ function QuranCreatorApp() {
         />
       ) : workspaceView === 'recite' ? (
         <LiveRecitationPanel autoRunSample={hasQuranLabSampleParam} />
+      ) : workspaceView === 'batch' ? (
+        <DailyBatchPanel
+          onOpenProjectInEditor={(projectId) => {
+            void getProject(projectId)
+              .then((proj) => {
+                setActiveProject(proj);
+                setProjects((items) => [proj, ...items.filter((x) => x.id !== proj.id)]);
+                setWorkspaceView('editor');
+              })
+              .catch((err) => setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not open project.' }));
+          }}
+          onRefreshProjects={() => {
+            void listProjects()
+              .then((items) => {
+                if (Array.isArray(items)) setProjects(items);
+              })
+              .catch(() => {});
+          }}
+        />
       ) : workspaceView === 'studio' ? (
         <TestingStudio
           projects={projects}
@@ -477,7 +507,7 @@ function QuranCreatorApp() {
             <div className="choice-heading"><div><label>CHOOSE YOUR BACKGROUND</label><p>All options keep the original Quran recitation audio.</p></div><span className="step-number">01 / 02</span></div>
             <div className="background-options" role="radiogroup" aria-label="Video background">
               <button type="button" role="radio" aria-checked={backgroundMode === 'original'} className={`background-option ${backgroundMode === 'original' ? 'selected' : ''}`} onClick={() => { setBackgroundMode('original'); setRenderSettings((prev) => ({ ...prev, animationType: 'fade', exitAnimation: 'fade-only', transitionSeconds: 0.46, motionDistancePx: 0 })); }}><span className="option-preview original-preview"><span className="mini-scene"><i></i><i></i><i></i></span><span className="mini-arabic">ٱلْحَمْدُ لِلَّٰهِ</span><span className="mini-english">All praise is for Allah</span></span><span className="option-copy"><strong>Original background</strong><small>Keep the source video aspect ratio and dimensions with calibrated contrast.</small><span className="option-meta">Original aspect ratio <b>↗</b></span></span><span className="radio-indicator"/></button>
-              <button type="button" role="radio" aria-checked={backgroundMode === 'black'} className={`background-option ${backgroundMode === 'black' ? 'selected' : ''}`} onClick={() => { setBackgroundMode('black'); setRenderSettings((prev) => ({ ...prev, animationType: 'fade', exitAnimation: 'fade-only', transitionSeconds: 0.46, motionDistancePx: 0 })); }}><span className="option-preview black-preview"><span className="mini-arabic">ٱلْحَمْدُ لِلَّٰهِ</span><span className="mini-english">All praise is for Allah</span></span><span className="option-copy"><strong>Pure black 9:16</strong><small>Minimal, distraction-free vertical layout built for Reels and TikTok.</small><span className="option-meta">1080 × 1920 · 9:16 <b>↗</b></span></span><span className="radio-indicator"/></button>
+              <button type="button" role="radio" aria-checked={backgroundMode === 'black'} className={`background-option ${backgroundMode === 'black' ? 'selected' : ''}`} onClick={() => { setBackgroundMode('black'); setRenderSettings({ ...BENCHMARK_9_16_SETTINGS }); }}><span className="option-preview black-preview"><span className="mini-arabic">ٱلْحَمْدُ لِلَّٰهِ</span><span className="mini-english">All praise is for Allah</span></span><span className="option-copy"><strong>Pure black 9:16</strong><small>Exact benchmark look scaled for 9:16 TikTok safe bounds (54px / 30px).</small><span className="option-meta">1080 × 1920 · 9:16 <b>↗</b></span></span><span className="radio-indicator"/></button>
               <button type="button" role="radio" aria-checked={backgroundMode === 'black-4-3'} className={`background-option ${backgroundMode === 'black-4-3' ? 'selected' : ''}`} onClick={() => { setBackgroundMode('black-4-3'); setRenderSettings({ ...BENCHMARK_4_3_SETTINGS }); }}><span className="option-preview black-4-3-preview"><span className="mini-arabic">ٱلْحَمْدُ لِلَّٰهِ ١</span><span className="mini-english">All praise is for Allah</span></span><span className="option-copy"><strong>Pure black 4:3</strong><small>Exact benchmark canvas with DigitalKhatt2 Arabic, crisp italic English, and 0.22s fades.</small><span className="option-meta">1280 × 960 · 4:3 <b>↗</b></span></span><span className="radio-indicator"/></button>
             </div>
 
@@ -500,11 +530,11 @@ function QuranCreatorApp() {
         </section>
       )}
 
-      {activeProject && workspaceView !== 'editor' && <section className="result-section" aria-live="polite">
+      {activeProject && workspaceView !== 'editor' && workspaceView !== 'batch' && <section className="result-section" aria-live="polite">
         <div className="result-heading"><div><div className="section-kicker">PROJECT STATUS</div><h2>{activeStatus === 'complete' ? 'Your video is ready' : activeStatus === 'error' ? 'Processing needs attention' : activeStatus === 'cancelled' ? 'Project cancelled' : 'Creating your Quran video'}</h2></div><span className={`status-pill ${activeStatus}`}>{activeStatus === 'complete' ? 'COMPLETE' : String(activeStatus).toUpperCase()}</span></div>
         <div className="progress-card"><div className="progress-meta"><span>{activeStageLabel}</span><strong>{activeProgress}%</strong></div><div className="progress-track"><span style={{ width: `${activeProgress}%` }}/></div>{isProcessing && <div className="progress-foot"><span className="spinner small"/> Your recitation is being recognized and force-aligned automatically. <button type="button" onClick={stopJob}>Cancel</button></div>}{activeProject.error && <p className="error-copy">{activeProject.error}</p>}{(canRetryRecognition || errorSuggestsStandalone) && <div className="progress-foot" style={{ justifyContent: 'flex-start', gap: 12, marginTop: 12, flexWrap: 'wrap' }}>{errorSuggestsStandalone && <a className="studio-secondary-btn" href={typeof window !== 'undefined' ? window.location.href : '#'} target="_blank" rel="noopener noreferrer">Open in standalone tab ↗</a>}{canRetryRecognition && activeProject && <button type="button" className="studio-secondary-btn" onClick={() => void retryAnalysis(activeProject)} disabled={retryingId === activeProject.id}>{retryingId === activeProject.id ? 'Retrying…' : 'Retry analysis ↻'}</button>}</div>}</div>
         {activeStatus === 'complete' && activeProject.outputUrl && <div className="video-result-card">
-          <div className="video-result-top"><div><strong>{activeProject.isTemplate ? activeProject.sourceName : 'Quran-Video.mp4'}</strong><small>{activeProject.outputWidth} × {activeProject.outputHeight} · {formatDuration(activeProject.duration)} · {activeProject.backgroundMode === 'original' ? 'Original background' : activeProject.backgroundMode === 'black-4-3' ? 'Black 4:3' : 'Black 9:16'}</small></div><div className="video-result-actions"><button type="button" className="studio-secondary-btn" onClick={() => setWorkspaceView('editor')}>Edit text &amp; timing</button><button type="button" className="studio-secondary-btn" onClick={() => setWorkspaceView('studio')}>Tune in Studio</button>{readyDownload && readyDownload.projectId === activeProject.id && readyDownload.outputUrl === activeProject.outputUrl ? <a className="download-button" href={readyDownload.blobUrl} download={readyDownload.filename}>Save Ready MP4 ({(readyDownload.sizeBytes / 1024 / 1024).toFixed(1)} MB) <span>↓</span></a> : <button type="button" className="download-button" onClick={() => void downloadMp4(activeProject)} disabled={Boolean(downloadingId)}>{downloadingId === activeProject.id ? (downloadProgress?.total ? `Downloading ${Math.round((downloadProgress.loaded / downloadProgress.total) * 100)}%…` : 'Downloading…') : <>Download MP4 <span>↓</span></>}</button>}</div></div>
+          <div className="video-result-top"><div><strong>{activeProject.isTemplate ? activeProject.sourceName : 'Quran-Video.mp4'}</strong><small>{activeProject.outputWidth} × {activeProject.outputHeight} · {formatDuration(activeProject.duration)} · {activeProject.backgroundMode === 'original' ? 'Original background' : activeProject.backgroundMode === 'black-4-3' ? 'Black 4:3' : activeProject.backgroundMode === 'black-3-2' ? 'Black 3:2' : activeProject.backgroundMode === 'black-16-9' ? 'Black 16:9' : 'Black 9:16'}</small></div><div className="video-result-actions"><button type="button" className="studio-secondary-btn" onClick={() => setWorkspaceView('editor')}>Edit text &amp; timing</button><button type="button" className="studio-secondary-btn" onClick={() => setWorkspaceView('studio')}>Tune in Studio</button>{readyDownload && readyDownload.projectId === activeProject.id && readyDownload.outputUrl === activeProject.outputUrl ? <a className="download-button" href={readyDownload.blobUrl} download={readyDownload.filename}>Save Ready MP4 ({(readyDownload.sizeBytes / 1024 / 1024).toFixed(1)} MB) <span>↓</span></a> : <button type="button" className="download-button" onClick={() => void downloadMp4(activeProject)} disabled={Boolean(downloadingId)}>{downloadingId === activeProject.id ? (downloadProgress?.total ? `Downloading ${Math.round((downloadProgress.loaded / downloadProgress.total) * 100)}%…` : 'Downloading…') : <>Download MP4 <span>↓</span></>}</button>}</div></div>
           <video className="video-preview" controls playsInline src={activeProject.outputUrl}/>
           <div className="verse-summary"><div><b>{new Set((activeProject.recognizedAyahs || []).map((x) => `${x.surah}:${x.ayah}`)).size}</b><span>Ayahs detected</span></div><div><b>{activeProject.recognizedAyahs?.length || 0}</b><span>Synced phrases</span></div><div><b>{new Set(activeProject.recognizedAyahs?.map((x) => x.surah) || []).size}</b><span>Surahs identified</span></div><button type="button" className="text-button" onClick={() => setShowDetails((v) => !v)}>{showDetails ? 'Hide' : 'View'} synced phrases <span>{showDetails ? '−' : '+'}</span></button></div>
           {showDetails && <div className="verse-list">{(activeProject.recognizedAyahs || []).map((item, i) => <div className="verse-row" key={item.id}><span className="verse-index">{String(i + 1).padStart(2, '0')}</span><span className="verse-ref">{item.surah}:{item.ayah}{item.isAyahEnd !== false ? ' ۞' : ''}</span><span className="verse-phrase-copy"><span className="verse-arabic" dir="rtl">{formatArabicForDigitalKhatt(item.arabic)}</span><span className="verse-english">{item.english}</span></span><span className="verse-timing">{formatDuration(item.start)}</span></div>)}</div>}
@@ -514,7 +544,7 @@ function QuranCreatorApp() {
 
       <section className="workflow-section" id="workflow"><div className="section-kicker">THE PROCESS</div><h2>From recitation to verse-perfect video.</h2><div className="workflow-grid"><article><span className="workflow-no">01</span><div className="workflow-icon">↗</div><h3>Send a video</h3><p>Paste a social-media link or upload the recitation video you want to use.</p></article><article><span className="workflow-no">02</span><div className="workflow-icon">۞</div><h3>Recognize &amp; force-align</h3><p>TajweedFormer V4 transcribes the recited Arabic phones, matches the canonical Quran, and MFA Quran Hafs aligns every word and phoneme.</p></article><article><span className="workflow-no">03</span><div className="workflow-icon">▤</div><h3>Render and download</h3><p>Short single-line Arabic phrases, ornate Ayah numbers at verse ends, and exact Mustafa Khattab English appear in sync.</p></article></div></section>
 
-      {projects.length > 0 && <section className="history-section"><div className="history-heading"><div><div className="section-kicker">YOUR WORKSPACE</div><h2>Recent projects</h2></div><span>{completedCount} completed</span></div><div className="history-list">{projects.slice(0, 5).map((project) => <button key={project.id} className={`history-item ${activeProject?.id === project.id ? 'active' : ''}`} onClick={() => {setActiveProject(project); setShowDetails(false);}}><span className="history-icon">{project.status === 'complete' ? '✓' : project.status === 'error' ? '!' : '◌'}</span><span className="history-copy"><strong>{project.sourceName}</strong><small>{formatDate(project.createdAt)} · {project.backgroundMode === 'original' ? 'Original' : project.backgroundMode === 'black-4-3' ? 'Black 4:3' : 'Black 9:16'}</small></span><span className={`history-status ${project.status || 'queued'}`}>{project.status || 'queued'}</span>{['error','cancelled','complete'].includes(project.status) && <span className="history-delete" onClick={(e) => {e.stopPropagation(); void removeProject(project);}}>×</span>}</button>)}</div></section>}
+      {projects.length > 0 && <section className="history-section"><div className="history-heading"><div><div className="section-kicker">YOUR WORKSPACE</div><h2>Recent projects</h2></div><span>{completedCount} completed</span></div><div className="history-list">{projects.slice(0, 5).map((project) => <button key={project.id} className={`history-item ${activeProject?.id === project.id ? 'active' : ''}`} onClick={() => {setActiveProject(project); setShowDetails(false);}}><span className="history-icon">{project.status === 'complete' ? '✓' : project.status === 'error' ? '!' : '◌'}</span><span className="history-copy"><strong>{project.sourceName}</strong><small>{formatDate(project.createdAt)} · {project.backgroundMode === 'original' ? 'Original' : project.backgroundMode === 'black-4-3' ? 'Black 4:3' : project.backgroundMode === 'black-3-2' ? 'Black 3:2' : project.backgroundMode === 'black-16-9' ? 'Black 16:9' : 'Black 9:16'}</small></span><span className={`history-status ${project.status || 'queued'}`}>{project.status || 'queued'}</span>{['error','cancelled','complete'].includes(project.status) && <span className="history-delete" onClick={(e) => {e.stopPropagation(); void removeProject(project);}}>×</span>}</button>)}</div></section>}
     </main>
 
     <footer className="footer"><div className="footer-brand"><span>۞</span> QURAN VIDEO CREATOR</div><p>Arabic and English wording is sourced from the Quran files supplied with this project.</p><div className="footer-right">Built for clarity. Made with care.</div></footer>

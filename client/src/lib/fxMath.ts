@@ -159,7 +159,7 @@ export function hexToRgbTuple(hex: string): [number, number, number] {
 
 export function buildOverlayCssShadow(
   settings: Pick<RenderSettings, 'textShadowStrength' | 'textGlowStrength' | 'textGlowColor' | 'textColor'>,
-  backgroundMode: 'original' | 'black' | 'black-4-3',
+  backgroundMode: 'original' | 'black' | 'black-16-9' | 'black-3-2' | 'black-4-3',
 ): string {
   const parts: string[] = [];
   const s = settings.textShadowStrength;

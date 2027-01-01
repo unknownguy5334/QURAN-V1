@@ -1,0 +1,249 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core identity & validation helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isVerifiedOwner(uid) {
+      return isOwner(uid) && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isManagedAccountId(id) {
+      return id in ['quranicdeen.1', 'quranicdeen.2', 'quranicdeen.3', 'quranicdeen.4'];
+    }
+
+    function isValidVisualPreset(preset) {
+      return preset in ['pure-black-9-16', 'minimal-gold-9-16', 'cool-silver-9-16', 'classic-4-3'];
+    }
+
+    function isValidDateKey(value) {
+      return value is string && value.size() == 10 && value.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidEpochMs(value) {
+      return value is number && value >= 0 && value <= 9999999999999;
+    }
+
+    function isValidTikTokAccount(data, uid, docAccountId) {
+      return data.keys().hasAll([
+          'ownerId', 'accountId', 'username', 'displayName',
+          'connected', 'expiresAt', 'visualPreset', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'accountId', 'username', 'displayName',
+          'connected', 'expiresAt', 'visualPreset', 'sealedToken',
+          'connectedAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == uid
+        && data.accountId is string && data.accountId == docAccountId && isManagedAccountId(data.accountId)
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 100
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.connected is bool
+        && isValidEpochMs(data.expiresAt)
+        && data.visualPreset is string && isValidVisualPreset(data.visualPreset)
+        && (!('sealedToken' in data) || (data.sealedToken is string && data.sealedToken.size() <= 8192))
+        && (!('connectedAt' in data) || isValidEpochMs(data.connectedAt))
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidUsageEntry(data, uid) {
+      return data.keys().hasAll([
+          'ownerId', 'accountId', 'sessionId', 'dateKey', 'passageKey',
+          'surah', 'ayahStart', 'ayahEnd', 'reciterId', 'usedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'accountId', 'sessionId', 'dateKey', 'passageKey',
+          'surah', 'ayahStart', 'ayahEnd', 'reciterId', 'reciterName',
+          'usedAt', 'createdAt'
+        ])
+        && data.ownerId is string && data.ownerId == uid
+        && data.accountId is string && isManagedAccountId(data.accountId)
+        && isValidId(data.sessionId)
+        && isValidDateKey(data.dateKey)
+        && data.passageKey is string && data.passageKey.size() >= 3 && data.passageKey.size() <= 64
+        && data.passageKey.matches('^[0-9]+:[0-9]+-[0-9]+$')
+        && data.surah is int && data.surah >= 1 && data.surah <= 114
+        && data.ayahStart is int && data.ayahStart >= 1 && data.ayahStart <= 286
+        && data.ayahEnd is int && data.ayahEnd >= 1 && data.ayahEnd <= 286
+        && data.ayahStart <= data.ayahEnd
+        && data.reciterId is string && data.reciterId.size() >= 1 && data.reciterId.size() <= 128
+        && (!('reciterName' in data) || (data.reciterName is string && data.reciterName.size() <= 160))
+        && isValidEpochMs(data.usedAt)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen
+        && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidItemsSummary(arr) {
+      return arr is list && arr.size() <= 24
+        && (arr.size() == 0 || arr[0] is map);
+    }
+
+    function isValidBatchSession(data, uid, docSessionId) {
+      return data.keys().hasAll([
+          'ownerId', 'sessionId', 'dateKey', 'status',
+          'totalVideos', 'completedVideos', 'uploadedVideos',
+          'reciterIdsUsed', 'passageKeysUsed', 'itemsSummary',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sessionId', 'dateKey', 'status',
+          'totalVideos', 'completedVideos', 'uploadedVideos',
+          'reciterIdsUsed', 'passageKeysUsed', 'itemsSummary',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == uid
+        && data.sessionId is string && data.sessionId == docSessionId && isValidId(data.sessionId)
+        && isValidDateKey(data.dateKey)
+        && data.status in ['planned', 'running', 'completed', 'partial', 'failed']
+        && data.totalVideos is int && data.totalVideos >= 0 && data.totalVideos <= 24
+        && data.completedVideos is int && data.completedVideos >= 0 && data.completedVideos <= 24
+        && data.uploadedVideos is int && data.uploadedVideos >= 0 && data.uploadedVideos <= 24
+        && isValidBoundedStringList(data.reciterIdsUsed, 24)
+        && isValidBoundedStringList(data.passageKeysUsed, 24)
+        && isValidItemsSummary(data.itemsSummary)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidSettings(data, uid) {
+      return data.keys().hasAll([
+          'ownerId', 'verseAccountCooldownSessions', 'verseGlobalCooldownSessions',
+          'reciterAccountCooldownSessions', 'targetDurationMinSec',
+          'targetDurationMaxSec', 'hardMaxDurationSec', 'autoPushToTikTok',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'verseAccountCooldownSessions', 'verseGlobalCooldownSessions',
+          'reciterAccountCooldownSessions', 'targetDurationMinSec',
+          'targetDurationMaxSec', 'hardMaxDurationSec', 'autoPushToTikTok',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == uid
+        && data.verseAccountCooldownSessions is int && data.verseAccountCooldownSessions >= 0 && data.verseAccountCooldownSessions <= 500
+        && data.verseGlobalCooldownSessions is int && data.verseGlobalCooldownSessions >= 0 && data.verseGlobalCooldownSessions <= 500
+        && data.reciterAccountCooldownSessions is int && data.reciterAccountCooldownSessions >= 0 && data.reciterAccountCooldownSessions <= 500
+        && data.targetDurationMinSec is int && data.targetDurationMinSec >= 15 && data.targetDurationMinSec <= 180
+        && data.targetDurationMaxSec is int && data.targetDurationMaxSec >= data.targetDurationMinSec && data.targetDurationMaxSec <= 180
+        && data.hardMaxDurationSec is int && data.hardMaxDurationSec >= 45 && data.hardMaxDurationSec <= 300
+        && data.autoPushToTikTok is bool
+        && data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    // Managed TikTok accounts
+    match /users/{uid}/tiktokAccounts/{accountId} {
+      allow get: if isOwner(uid) && isManagedAccountId(accountId);
+      allow list: if isOwner(uid) && resource.data.ownerId == uid;
+      allow create: if isVerifiedOwner(uid)
+        && isManagedAccountId(accountId)
+        && isValidTikTokAccount(incoming(), uid, accountId);
+      allow update: if isVerifiedOwner(uid)
+        && isManagedAccountId(accountId)
+        && isValidTikTokAccount(incoming(), uid, accountId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().accountId == existing().accountId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'username', 'displayName', 'connected', 'expiresAt',
+          'visualPreset', 'sealedToken', 'connectedAt', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(uid) && isManagedAccountId(accountId);
+    }
+
+    // Usage history for reciter & passage cooldowns
+    match /users/{uid}/usageHistory/{entryId} {
+      allow get: if isOwner(uid) && isValidId(entryId);
+      allow list: if isOwner(uid) && resource.data.ownerId == uid;
+      allow create: if isVerifiedOwner(uid)
+        && isValidId(entryId)
+        && isValidUsageEntry(incoming(), uid)
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedOwner(uid)
+        && isValidId(entryId)
+        && isValidUsageEntry(incoming(), uid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'reciterName', 'usedAt'
+        ]);
+      allow delete: if isVerifiedOwner(uid) && isValidId(entryId);
+    }
+
+    // Daily batch session summaries
+    match /users/{uid}/batchSessions/{sessionId} {
+      allow get: if isOwner(uid) && isValidId(sessionId);
+      allow list: if isOwner(uid) && resource.data.ownerId == uid;
+      allow create: if isVerifiedOwner(uid)
+        && isValidId(sessionId)
+        && isValidBatchSession(incoming(), uid, sessionId)
+        && incoming().createdAt == request.time;
+      allow update: if isVerifiedOwner(uid)
+        && isValidId(sessionId)
+        && isValidBatchSession(incoming(), uid, sessionId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().sessionId == existing().sessionId
+        && incoming().dateKey == existing().dateKey
+        && incoming().totalVideos == existing().totalVideos
+        && incoming().createdAt == existing().createdAt
+        && (
+          (existing().status in ['planned', 'running']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'completedVideos', 'uploadedVideos',
+              'reciterIdsUsed', 'passageKeysUsed', 'itemsSummary', 'updatedAt'
+            ]))
+          ||
+          (existing().status in ['completed', 'partial', 'failed']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'uploadedVideos', 'itemsSummary', 'updatedAt'
+            ]))
+        );
+      allow delete: if isVerifiedOwner(uid) && isValidId(sessionId);
+    }
+
+    // Per-user cooldown and duration settings
+    match /users/{uid}/settings/{settingId} {
+      allow get: if isOwner(uid) && isValidId(settingId);
+      allow list: if isOwner(uid) && resource.data.ownerId == uid;
+      allow create: if isVerifiedOwner(uid)
+        && isValidId(settingId)
+        && isValidSettings(incoming(), uid);
+      allow update: if isVerifiedOwner(uid)
+        && isValidId(settingId)
+        && isValidSettings(incoming(), uid)
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'verseAccountCooldownSessions', 'verseGlobalCooldownSessions',
+          'reciterAccountCooldownSessions', 'targetDurationMinSec',
+          'targetDurationMaxSec', 'hardMaxDurationSec', 'autoPushToTikTok',
+          'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(uid) && isValidId(settingId);
+    }
+  }
+}

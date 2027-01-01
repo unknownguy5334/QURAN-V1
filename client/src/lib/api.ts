@@ -1,4 +1,4 @@
-import type { AyahSegment, Project, RenderSettings } from '../types';
+import type { AyahSegment, BackgroundMode, Project, RenderSettings } from '../types';
 import type { ClientTajweedRecognitionPayload } from './tajweedRecognition';
 
 function isValidProject(value: unknown): value is Project {
@@ -132,7 +132,7 @@ export async function getProject(id: string): Promise<Project> {
 export async function createProject(
   file: File | null,
   url: string,
-  backgroundMode: 'original' | 'black' | 'black-4-3',
+  backgroundMode: BackgroundMode,
   renderSettings?: RenderSettings,
 ): Promise<Project> {
   let response: Response;
@@ -159,7 +159,7 @@ export async function createProject(
 export async function prepareStudioSource(
   file: File | null,
   url: string,
-  backgroundMode: 'original' | 'black' | 'black-4-3',
+  backgroundMode: BackgroundMode,
   renderSettings?: RenderSettings,
 ): Promise<{ reused: boolean; project: Project }> {
   let response: Response;
@@ -186,7 +186,7 @@ export async function prepareStudioSource(
 export async function renderTestClip(
   id: string,
   payload: {
-    backgroundMode: 'original' | 'black' | 'black-4-3';
+    backgroundMode: BackgroundMode;
     renderSettings: RenderSettings;
     clipStart: number;
     clipDuration?: number;
@@ -215,7 +215,7 @@ export async function renderTestClip(
 export async function rerenderProject(
   id: string,
   payload: {
-    backgroundMode: 'original' | 'black' | 'black-4-3';
+    backgroundMode: BackgroundMode;
     renderSettings: RenderSettings;
     realign?: boolean;
     segments?: AyahSegment[];

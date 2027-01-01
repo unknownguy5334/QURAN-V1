@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import cookieParser from 'cookie-parser';
 import multer from 'multer';
 import path from 'node:path';
 import fs from 'node:fs/promises';
@@ -48,9 +49,44 @@ import {
   YASIN_TEMPLATE_SOURCE_NAME,
   YASIN_TEMPLATE_WIDTH,
 } from './templates.js';
+import {
+  buildTikTokStateCookieOptions,
+  clearTikTokStateCookie,
+  consumeTikTokOAuthState,
+  createTikTokAuthRequest,
+  exchangeTikTokCode,
+  getTikTokPublicConfig,
+  isAllowedMutationOrigin,
+  isManagedTikTokAccountId,
+  MANAGED_TIKTOK_ACCOUNTS,
+  renderTikTokCallbackHtml,
+  resolveSafeProjectMp4Path,
+  takeRecentConnectedAccount,
+  TIKTOK_STATE_COOKIE_NAME,
+  uploadVideoToTikTokInbox,
+} from './tiktok.js';
+import { getCleanHafsReciterPool } from './reciters.js';
+import {
+  buildPassagePool,
+  DEFAULT_ACCOUNT_PRESETS,
+  DEFAULT_COOLDOWN_SETTINGS,
+  maybeEnrichPassagesWithGemini,
+  planDailyBatchSlots,
+  swapBatchSlot,
+  type PlannedSlot,
+  type UsageHistoryItem,
+  type VisualPresetId,
+} from './passage-picker.js';
+import {
+  getBatchJob,
+  listBatchJobs,
+  startDailyBatchJob,
+} from './daily-batch.js';
 
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use(cookieParser());
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -91,7 +127,7 @@ interface ProjectState {
   sourceName: string;
   sourceUrl?: string;
   sourcePath?: string;
-  backgroundMode: 'original' | 'black' | 'black-4-3';
+  backgroundMode: 'original' | 'black' | 'black-16-9' | 'black-3-2' | 'black-4-3';
   renderSettings?: RenderSettings;
   sourceWidth?: number;
   sourceHeight?: number;
@@ -170,7 +206,7 @@ async function readProject(id: string): Promise<ProjectState> {
     sourceName: parsed.sourceName || 'video',
     sourceUrl: parsed.sourceUrl,
     sourcePath: parsed.sourcePath,
-    backgroundMode: parsed.backgroundMode === 'black-4-3' ? 'black-4-3' : parsed.backgroundMode === 'black' ? 'black' : 'original',
+    backgroundMode: parsed.backgroundMode === 'black-4-3' || parsed.backgroundMode === 'black-16-9' || parsed.backgroundMode === 'black-3-2' || parsed.backgroundMode === 'black' ? parsed.backgroundMode : 'original',
     renderSettings: sanitizeRenderSettings(parsed.renderSettings),
     sourceWidth: parsed.sourceWidth,
     sourceHeight: parsed.sourceHeight,
@@ -421,7 +457,11 @@ async function finalizeProjectAfterRecognition(id: string) {
       ? 'Rendering over the original video background'
       : project.backgroundMode === 'black-4-3'
         ? 'Rendering a clean 4:3 black background'
-        : 'Rendering a clean 9:16 black background';
+        : project.backgroundMode === 'black-3-2'
+          ? 'Rendering a clean 3:2 black background'
+          : project.backgroundMode === 'black-16-9'
+            ? 'Rendering a clean 16:9 black background'
+            : 'Rendering a clean 9:16 black background';
     project.progress = 78; addLog(project, 'Rendering the Quran Arabic text and supplied English translation.'); await persist(project);
     const outputPath = path.join(dir, 'Quran-Video.mp4');
     const renderSettings = sanitizeRenderSettings(project.renderSettings);
@@ -845,7 +885,7 @@ app.post('/api/projects', auth, upload.single('video'), async (req, res) => {
     if (!req.file && !uploadId && !url) throw new Error('Paste a social-media link or upload a video.');
     if (req.file && !ALLOWED_VIDEO_EXT_RE.test(req.file.originalname)) throw new Error('Upload an MP4, MOV, M4V, WebM, MKV or AVI video.');
     if (req.file && req.file.size <= 0) throw new Error('The uploaded video file is empty.');
-    const backgroundMode = req.body.backgroundMode === 'black-4-3' ? 'black-4-3' : req.body.backgroundMode === 'black' ? 'black' : 'original';
+    const backgroundMode: ProjectState['backgroundMode'] = req.body.backgroundMode === 'black-4-3' || req.body.backgroundMode === 'black-16-9' || req.body.backgroundMode === 'black-3-2' || req.body.backgroundMode === 'black' ? req.body.backgroundMode : 'original';
     const renderSettings = parseRenderSettingsField(req.body.renderSettings);
     const id = randomUUID().replace(/-/g, '');
     const dir = projectDir(id);
@@ -868,7 +908,7 @@ app.post('/api/projects', auth, upload.single('video'), async (req, res) => {
       createdAt: now(), updatedAt: now(), sourceName, sourceUrl: url || undefined,
       sourcePath, backgroundMode, renderSettings, logs: [],
     };
-    addLog(project, `Job created with ${backgroundMode === 'original' ? 'original background' : backgroundMode === 'black-4-3' ? 'black 4:3 background (1280×960)' : 'black 9:16 background'}.`);
+    addLog(project, `Job created with ${backgroundMode === 'original' ? 'original background' : backgroundMode === 'black-4-3' ? 'black 4:3 background (1280×960)' : backgroundMode === 'black-3-2' ? 'black 3:2 background (1440×960)' : backgroundMode === 'black-16-9' ? 'black 16:9 background (1920×1080)' : 'black 9:16 background (1080×1920)'}.`);
     await persist(project);
     enqueue(id);
     res.status(202).json(serializeProject(project));
@@ -885,7 +925,7 @@ app.post('/api/studio/prepare', auth, upload.single('video'), async (req, res) =
     if (!req.file && !uploadId && !url) throw new Error('Paste a social-media link or upload a video.');
     if (req.file && !ALLOWED_VIDEO_EXT_RE.test(req.file.originalname)) throw new Error('Upload an MP4, MOV, M4V, WebM, MKV or AVI video.');
     if (req.file && req.file.size <= 0) throw new Error('The uploaded video file is empty.');
-    const backgroundMode = req.body.backgroundMode === 'black-4-3' ? 'black-4-3' : req.body.backgroundMode === 'black' ? 'black' : 'original';
+    const backgroundMode: ProjectState['backgroundMode'] = req.body.backgroundMode === 'black-4-3' || req.body.backgroundMode === 'black-16-9' || req.body.backgroundMode === 'black-3-2' || req.body.backgroundMode === 'black' ? req.body.backgroundMode : 'original';
     const renderSettings = parseRenderSettingsField(req.body.renderSettings);
 
     if (url && !req.file && !uploadId) {
@@ -1046,7 +1086,7 @@ async function resolveProjectSegments(
   options: {
     forceRealign?: boolean;
     useGemini?: boolean;
-    backgroundMode?: 'original' | 'black' | 'black-4-3';
+    backgroundMode?: 'original' | 'black' | 'black-16-9' | 'black-3-2' | 'black-4-3';
     sourceWidth?: number;
     sourceHeight?: number;
   } = {},
@@ -1177,7 +1217,7 @@ app.post('/api/projects/:id/test-clip', auth, async (req, res) => {
       project.duration = duration;
     }
 
-    const backgroundMode = req.body.backgroundMode === 'black-4-3' ? 'black-4-3' : req.body.backgroundMode === 'black' ? 'black' : req.body.backgroundMode === 'original' ? 'original' : project.backgroundMode;
+    const backgroundMode: ProjectState['backgroundMode'] = req.body.backgroundMode === 'black-4-3' || req.body.backgroundMode === 'black-16-9' || req.body.backgroundMode === 'black-3-2' || req.body.backgroundMode === 'black' || req.body.backgroundMode === 'original' ? req.body.backgroundMode : project.backgroundMode;
     const settings = sanitizeRenderSettings({ ...project.renderSettings, ...(req.body.renderSettings || {}) });
     const clipStart = Number.isFinite(Number(req.body.clipStart)) ? Number(req.body.clipStart) : 0;
     const clipDuration = Number.isFinite(Number(req.body.clipDuration)) ? Number(req.body.clipDuration) : 8;
@@ -1407,7 +1447,7 @@ app.post('/api/projects/:id/rerender', auth, async (req, res) => {
       project.duration = duration;
     }
 
-    const backgroundMode = req.body.backgroundMode === 'black-4-3' ? 'black-4-3' : req.body.backgroundMode === 'black' ? 'black' : req.body.backgroundMode === 'original' ? 'original' : project.backgroundMode;
+    const backgroundMode: ProjectState['backgroundMode'] = req.body.backgroundMode === 'black-4-3' || req.body.backgroundMode === 'black-16-9' || req.body.backgroundMode === 'black-3-2' || req.body.backgroundMode === 'black' || req.body.backgroundMode === 'original' ? req.body.backgroundMode : project.backgroundMode;
     const settings = sanitizeRenderSettings({ ...project.renderSettings, ...(req.body.renderSettings || {}) });
 
     let segments: QuranAyahSegment[];
@@ -1570,6 +1610,394 @@ function injectClientRuntimeEnv(html: string): string {
   const scriptTag = `<script>window.__RUNTIME_ENV__=${payload};</script>`;
   return html.includes('</head>') ? html.replace('</head>', `  ${scriptTag}\n  </head>`) : `${scriptTag}${html}`;
 }
+
+function renderLegalPageHtml(title: string, sections: Array<{ heading: string; body: string }>): string {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const bodyHtml = sections
+    .map((sec) => `<section><h2>${esc(sec.heading)}</h2><p>${esc(sec.body)}</p></section>`)
+    .join('\n');
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${esc(title)} · Quran Video Creator</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #0b100e; color: #f2f0e8; line-height: 1.65; }
+    main { max-width: 720px; margin: 0 auto; padding: 48px 24px 64px; }
+    h1 { font-size: 28px; color: #ebd099; margin: 0 0 8px; }
+    .meta { font-size: 12px; color: #9aa498; margin: 0 0 32px; }
+    section { background: #141c17; border: 1px solid rgba(192,157,91,.22); border-radius: 10px; padding: 20px 22px; margin-bottom: 16px; }
+    h2 { font-size: 16px; color: #f0d7a0; margin: 0 0 8px; }
+    p { margin: 0; font-size: 14px; color: #d5d9ce; }
+    a { color: #e2c58d; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>${esc(title)}</h1>
+    <p class="meta">Quran Video Creator · Effective ${new Date().toISOString().slice(0, 10)}</p>
+    ${bodyHtml}
+    <p class="meta" style="margin-top:24px;"><a href="/">← Back to Quran Video Creator</a> · <a href="/terms">Terms</a> · <a href="/privacy">Privacy</a></p>
+  </main>
+</body>
+</html>`;
+}
+
+app.get('/terms', (_req, res) => {
+  res
+    .status(200)
+    .set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' })
+    .send(
+      renderLegalPageHtml('Terms of Service', [
+        {
+          heading: 'Personal Quran Video Production',
+          body: 'Quran Video Creator is a personal video production studio for rendering synced Arabic and English Quran recitation MP4 videos and optionally sending those MP4 files to TikTok Drafts/Inbox for the account owner to review before posting.',
+        },
+        {
+          heading: 'User Responsibility & TikTok Drafts',
+          body: 'Videos sent via TikTok Content Posting API are placed strictly in your TikTok Drafts/Inbox (video.upload scope). Nothing is published publicly without your manual review and action inside TikTok.',
+        },
+        {
+          heading: 'Acceptable Use & Disconnect',
+          body: 'Only connect TikTok accounts you own and control. You may disconnect any linked account at any time from the Daily Batch tab or revoke access in your TikTok account security settings.',
+        },
+      ]),
+    );
+});
+
+app.get('/privacy', (_req, res) => {
+  res
+    .status(200)
+    .set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=3600' })
+    .send(
+      renderLegalPageHtml('Privacy Policy', [
+        {
+          heading: 'Data We Access',
+          body: 'When you sign in with Google or connect a TikTok account, we access your basic account identity (Google email/UID; TikTok open_id, display name, and username) and use TikTok video.upload solely to upload rendered MP4 videos to your TikTok Drafts/Inbox.',
+        },
+        {
+          heading: 'Encrypted Token Storage',
+          body: 'TikTok access and refresh tokens are encrypted on the server using AES-256-GCM before being saved to your private per-user Firestore record. Plaintext tokens are never exposed to browser JavaScript, localStorage, or postMessage.',
+        },
+        {
+          heading: 'Temporary Audio & Deletion',
+          body: 'Downloaded recitation audio files used during rendering are deleted immediately after each MP4 finishes rendering. Disconnecting an account removes its stored encrypted token, and you may clear your batch history at any time in the Daily Batch settings panel.',
+        },
+      ]),
+    );
+});
+
+// ---- TikTok OAuth & Drafts/Inbox API ----
+app.get('/api/tiktok/config', (_req, res) => {
+  res.json(getTikTokPublicConfig());
+});
+
+app.get('/api/tiktok/auth/:accountId', (req, res) => {
+  const accountId = String(req.params.accountId || '').trim();
+  if (!isManagedTikTokAccountId(accountId)) {
+    return res.status(400).json({ error: `Unsupported TikTok account ID: ${accountId}` });
+  }
+  try {
+    const authReq = createTikTokAuthRequest(accountId);
+    res.cookie(TIKTOK_STATE_COOKIE_NAME, authReq.nonce, buildTikTokStateCookieOptions(req));
+    return res.json({ url: authReq.url, redirectUri: authReq.redirectUri });
+  } catch (error) {
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Could not start TikTok OAuth.' });
+  }
+});
+
+app.get(['/api/tiktok/callback', '/api/tiktok/callback/'], async (req, res) => {
+  const cookieNonce = typeof req.cookies?.[TIKTOK_STATE_COOKIE_NAME] === 'string'
+    ? req.cookies[TIKTOK_STATE_COOKIE_NAME]
+    : undefined;
+  clearTikTokStateCookie(res, req);
+
+  const errorParam = typeof req.query.error_description === 'string'
+    ? req.query.error_description
+    : typeof req.query.error === 'string'
+      ? req.query.error
+      : '';
+  if (errorParam) {
+    return res
+      .status(200)
+      .set('Content-Type', 'text/html; charset=utf-8')
+      .send(renderTikTokCallbackHtml({ ok: false, error: `TikTok returned an error: ${errorParam}` }));
+  }
+
+  const stateParam = typeof req.query.state === 'string' ? req.query.state : undefined;
+  const codeParam = typeof req.query.code === 'string' ? req.query.code : '';
+  const pending = consumeTikTokOAuthState(stateParam, cookieNonce);
+  if (!pending) {
+    return res
+      .status(200)
+      .set('Content-Type', 'text/html; charset=utf-8')
+      .send(renderTikTokCallbackHtml({ ok: false, error: 'Authorization session expired or failed CSRF check. Please try again.' }));
+  }
+  if (!codeParam) {
+    return res
+      .status(200)
+      .set('Content-Type', 'text/html; charset=utf-8')
+      .send(renderTikTokCallbackHtml({ ok: false, error: 'Missing authorization code from TikTok.' }));
+  }
+
+  try {
+    const account = await exchangeTikTokCode(codeParam, pending);
+    return res
+      .status(200)
+      .set('Content-Type', 'text/html; charset=utf-8')
+      .send(renderTikTokCallbackHtml({ ok: true, accountId: account.accountId }));
+  } catch (error) {
+    return res
+      .status(200)
+      .set('Content-Type', 'text/html; charset=utf-8')
+      .send(renderTikTokCallbackHtml({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Failed to exchange TikTok authorization code.',
+      }));
+  }
+});
+
+app.get('/api/tiktok/accounts/:accountId/sync', (req, res) => {
+  const accountId = String(req.params.accountId || '').trim();
+  if (!isManagedTikTokAccountId(accountId)) {
+    return res.status(400).json({ error: `Unsupported TikTok account ID: ${accountId}` });
+  }
+  const account = takeRecentConnectedAccount(accountId);
+  return res.json({ account });
+});
+
+app.post('/api/tiktok/disconnect/:accountId', (req, res) => {
+  if (!isAllowedMutationOrigin(req)) {
+    return res.status(403).json({ error: 'Forbidden origin.' });
+  }
+  const accountId = String(req.params.accountId || '').trim();
+  if (!isManagedTikTokAccountId(accountId)) {
+    return res.status(400).json({ error: `Unsupported TikTok account ID: ${accountId}` });
+  }
+  return res.json({ ok: true, accountId });
+});
+
+const uploadInboxSchema = z.object({
+  accountId: z.enum(MANAGED_TIKTOK_ACCOUNTS),
+  projectId: z.string().regex(/^[a-f0-9]{20,40}$/i),
+  sealedToken: z.string().min(10).max(8192),
+});
+
+app.post('/api/tiktok/upload-inbox', async (req, res) => {
+  if (!isAllowedMutationOrigin(req)) {
+    return res.status(403).json({ error: 'Forbidden origin.' });
+  }
+  const parsed = uploadInboxSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid upload request payload.' });
+  }
+  try {
+    const mp4Path = resolveSafeProjectMp4Path(parsed.data.projectId);
+    const result = await uploadVideoToTikTokInbox({
+      accountId: parsed.data.accountId,
+      sealedToken: parsed.data.sealedToken,
+      mp4Path,
+    });
+    return res.json(result);
+  } catch (error) {
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Failed to upload video to TikTok Inbox.' });
+  }
+});
+
+// ---- Daily Batch Automation API ----
+const visualPresetSchema = z.enum(['pure-black-9-16', 'minimal-gold-9-16', 'cool-silver-9-16', 'classic-4-3']);
+const historyItemSchema = z.object({
+  accountId: z.string().min(1).max(64),
+  sessionId: z.string().min(1).max(120),
+  dateKey: z.string().max(32).optional(),
+  passageKey: z.string().min(1).max(40),
+  surah: z.number().int().min(1).max(114),
+  ayahStart: z.number().int().min(1).max(286),
+  ayahEnd: z.number().int().min(1).max(286),
+  reciterId: z.string().min(1).max(120),
+  usedAt: z.number().finite(),
+});
+const cooldownSettingsSchema = z.object({
+  verseAccountCooldownSessions: z.number().int().min(0).max(200).optional(),
+  verseGlobalCooldownSessions: z.number().int().min(0).max(200).optional(),
+  reciterAccountCooldownSessions: z.number().int().min(0).max(200).optional(),
+  targetDurationMinSec: z.number().int().min(30).max(150).optional(),
+  targetDurationMaxSec: z.number().int().min(45).max(180).optional(),
+  hardMaxDurationSec: z.number().int().min(60).max(180).optional(),
+  autoPushToTikTok: z.boolean().optional(),
+}).optional();
+const reciterSchema = z.object({
+  id: z.string().min(1).max(120),
+  name: z.string().min(1).max(200),
+  arabicName: z.string().max(200).optional(),
+  style: z.enum(['Murattal', 'Mujawwad', 'General']),
+  source: z.enum(['quran-com-timestamped', 'quran-com-ayah', 'quranicaudio']),
+  sourceId: z.number().int().nonnegative(),
+  hasWordTimestamps: z.boolean(),
+  fullSurahOnly: z.boolean(),
+  relativePath: z.string().max(300).optional(),
+});
+const passageSchema = z.object({
+  passageKey: z.string().min(1).max(40),
+  surah: z.number().int().min(1).max(114),
+  ayahStart: z.number().int().min(1).max(286),
+  ayahEnd: z.number().int().min(1).max(286),
+  title: z.string().min(1).max(120),
+  isFullSurah: z.boolean(),
+  estimatedSec: z.number().finite().positive(),
+});
+const plannedSlotSchema = z.object({
+  slotId: z.string().min(1).max(80),
+  accountId: z.enum(MANAGED_TIKTOK_ACCOUNTS),
+  orderIndex: z.number().int().min(0).max(23),
+  passage: passageSchema,
+  reciter: reciterSchema,
+  visualPreset: visualPresetSchema,
+});
+
+const batchPlanRequestSchema = z.object({
+  mode: z.enum(['full', 'quick']).optional(),
+  enrichWithGemini: z.boolean().optional(),
+  history: z.array(historyItemSchema).max(1000).optional(),
+  settings: cooldownSettingsSchema,
+  accountPresets: z.record(z.string(), visualPresetSchema).optional(),
+});
+
+const batchSwapRequestSchema = z.object({
+  slots: z.array(plannedSlotSchema).min(1).max(24),
+  slotId: z.string().min(1).max(80),
+  mode: z.enum(['reciter', 'verse']),
+  history: z.array(historyItemSchema).max(1000).optional(),
+  settings: cooldownSettingsSchema,
+});
+
+const batchStartJobSchema = z.object({
+  slots: z.array(plannedSlotSchema).min(1).max(24),
+  autoPushToTikTok: z.boolean().optional(),
+  sealedTokens: z.record(z.string(), z.string().max(8192)).optional(),
+  history: z.array(historyItemSchema).max(1000).optional(),
+  settings: cooldownSettingsSchema,
+});
+
+app.get('/api/daily-batch/reciters', async (req, res) => {
+  try {
+    const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+    const pool = await getCleanHafsReciterPool({ fresh });
+    return res.json(pool);
+  } catch (error) {
+    return res.status(500).json({ error: error instanceof Error ? error.message : 'Failed to load clean Hafs reciter pool.' });
+  }
+});
+
+app.post('/api/daily-batch/plan', async (req, res) => {
+  if (!isAllowedMutationOrigin(req)) {
+    return res.status(403).json({ error: 'Forbidden origin.' });
+  }
+  const parsed = batchPlanRequestSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid batch plan request.' });
+  }
+  try {
+    const { mode, enrichWithGemini, history, settings, accountPresets } = parsed.data;
+    const pool = await getCleanHafsReciterPool();
+    let passages = buildPassagePool(quranIndex);
+    if (enrichWithGemini) {
+      passages = await maybeEnrichPassagesWithGemini(quranIndex, passages);
+    }
+    const mergedPresets: Record<string, VisualPresetId> = { ...DEFAULT_ACCOUNT_PRESETS };
+    if (accountPresets) {
+      for (const acct of MANAGED_TIKTOK_ACCOUNTS) {
+        if (accountPresets[acct]) mergedPresets[acct] = accountPresets[acct];
+      }
+    }
+    const slots = planDailyBatchSlots({
+      quranIndex,
+      reciters: pool.reciters,
+      passages,
+      history: (history || []) as UsageHistoryItem[],
+      settings: { ...DEFAULT_COOLDOWN_SETTINGS, ...(settings || {}) },
+      accountPresets: mergedPresets,
+      videosPerAccount: mode === 'quick' ? 1 : 3,
+    });
+    return res.json({
+      slots,
+      reciterCounts: pool.counts,
+      passagePoolSize: passages.length,
+    });
+  } catch (error) {
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Could not plan daily batch.' });
+  }
+});
+
+app.post('/api/daily-batch/swap-slot', async (req, res) => {
+  if (!isAllowedMutationOrigin(req)) {
+    return res.status(403).json({ error: 'Forbidden origin.' });
+  }
+  const parsed = batchSwapRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid swap slot request.' });
+  }
+  try {
+    const pool = await getCleanHafsReciterPool();
+    const passages = buildPassagePool(quranIndex);
+    const nextSlots = swapBatchSlot({
+      slots: parsed.data.slots as PlannedSlot[],
+      slotId: parsed.data.slotId,
+      mode: parsed.data.mode,
+      quranIndex,
+      reciters: pool.reciters,
+      passages,
+      history: (parsed.data.history || []) as UsageHistoryItem[],
+      settings: { ...DEFAULT_COOLDOWN_SETTINGS, ...(parsed.data.settings || {}) },
+    });
+    return res.json({ slots: nextSlots });
+  } catch (error) {
+    return res.status(400).json({ error: error instanceof Error ? error.message : 'Could not swap batch slot.' });
+  }
+});
+
+app.post('/api/daily-batch/jobs', (req, res) => {
+  if (!isAllowedMutationOrigin(req)) {
+    return res.status(403).json({ error: 'Forbidden origin.' });
+  }
+  const parsed = batchStartJobSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid batch job request.' });
+  }
+  const filteredTokens: Record<string, string> = {};
+  if (parsed.data.sealedTokens) {
+    for (const acct of MANAGED_TIKTOK_ACCOUNTS) {
+      const tok = parsed.data.sealedTokens[acct];
+      if (tok && tok.startsWith('v1.')) filteredTokens[acct] = tok;
+    }
+  }
+  const job = startDailyBatchJob({
+    slots: parsed.data.slots as PlannedSlot[],
+    quranIndex,
+    autoPushToTikTok: Boolean(parsed.data.autoPushToTikTok),
+    sealedTokens: filteredTokens,
+    history: (parsed.data.history || []) as UsageHistoryItem[],
+    settings: { ...DEFAULT_COOLDOWN_SETTINGS, ...(parsed.data.settings || {}) },
+    onProjectCreated: (record) => {
+      if (typeof record.id === 'string') {
+        active.set(record.id, record as unknown as ProjectState);
+      }
+    },
+  });
+  return res.status(202).json(job);
+});
+
+app.get('/api/daily-batch/jobs', (_req, res) => {
+  return res.json({ jobs: listBatchJobs() });
+});
+
+app.get('/api/daily-batch/jobs/:sessionId', (req, res) => {
+  const sessionId = String(req.params.sessionId || '').trim();
+  const job = getBatchJob(sessionId);
+  if (!job) return res.status(404).json({ error: 'Batch session not found.' });
+  return res.json(job);
+});
 
 app.use('/api', (req, res) => {
   res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });

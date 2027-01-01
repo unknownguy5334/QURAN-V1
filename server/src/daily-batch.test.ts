@@ -1,0 +1,223 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  deduplicateReciters,
+  shouldExcludeReciter,
+  type CleanReciter,
+} from './reciters.js';
+import {
+  buildPassagePool,
+  planDailyBatchSlots,
+  type UsageHistoryItem,
+} from './passage-picker.js';
+import { loadQuranIndex } from './quran.js';
+import {
+  sealTikTokTokenBundle,
+  unsealTikTokTokenBundle,
+} from './tiktok.js';
+import { assertAllowedAudioUrl, getVisualPresetConfig } from './daily-batch.js';
+
+test('shouldExcludeReciter filters teaching, kids, taraweeh, non-Hafs, and translations', () => {
+  assert.equal(shouldExcludeReciter('Al-Husary Muallim', 'Murattal', 1), true);
+  assert.equal(shouldExcludeReciter('Al-Minshawi Children Repeat', 'Murattal', 1), true);
+  assert.equal(shouldExcludeReciter('Mishari [Taraweeh]', '', 1), true);
+  assert.equal(shouldExcludeReciter('AbdulBaset Warsh', '', 1), true);
+  assert.equal(shouldExcludeReciter('Saad al-Ghamdi', '', 2), true); // Taraweeh archive section
+  assert.equal(shouldExcludeReciter('Hafs Reciter', '', 3), true); // Non-Hafs Qira'at
+  assert.equal(shouldExcludeReciter('English Translation', '', 4), true);
+  assert.equal(shouldExcludeReciter('Yasser ad-Dussary', 'Murattal', 1), false);
+  assert.equal(shouldExcludeReciter('Mohamed Siddiq al-Minshawi', 'Mujawwad', 1), false);
+});
+
+test('deduplicateReciters prefers quran-com-timestamped and preserves Murattal vs Mujawwad', () => {
+  const candidates: CleanReciter[] = [
+    {
+      id: 'qa-10',
+      name: 'AbdulBaset AbdulSamad',
+      style: 'Murattal',
+      source: 'quranicaudio',
+      sourceId: 10,
+      hasWordTimestamps: false,
+      fullSurahOnly: true,
+      relativePath: 'abdulbaset',
+    },
+    {
+      id: 'qcom-ts-2',
+      name: 'AbdulBaset AbdulSamad',
+      style: 'Murattal',
+      source: 'quran-com-timestamped',
+      sourceId: 2,
+      hasWordTimestamps: true,
+      fullSurahOnly: false,
+    },
+    {
+      id: 'qcom-ts-1',
+      name: 'AbdulBaset AbdulSamad',
+      style: 'Mujawwad',
+      source: 'quran-com-timestamped',
+      sourceId: 1,
+      hasWordTimestamps: true,
+      fullSurahOnly: false,
+    },
+  ];
+  const deduped = deduplicateReciters(candidates);
+  assert.equal(deduped.length, 2);
+  const murattal = deduped.find((r) => r.style === 'Murattal');
+  const mujawwad = deduped.find((r) => r.style === 'Mujawwad');
+  assert.equal(murattal?.source, 'quran-com-timestamped');
+  assert.equal(mujawwad?.source, 'quran-com-timestamped');
+});
+
+test('planDailyBatchSlots enforces 12 unique reciters and 12 unique passages with LRU fallback', async () => {
+  const quranIndex = await loadQuranIndex();
+  const passages = buildPassagePool(quranIndex);
+  assert.ok(passages.length >= 12, 'Expected at least 12 curated passages');
+
+  const reciters: CleanReciter[] = Array.from({ length: 16 }, (_, idx) => ({
+    id: `qcom-ts-${idx + 1}`,
+    name: `Reciter ${idx + 1}`,
+    style: 'Murattal',
+    source: 'quran-com-timestamped',
+    sourceId: idx + 1,
+    hasWordTimestamps: true,
+    fullSurahOnly: false,
+  }));
+
+  const slots = planDailyBatchSlots({
+    quranIndex,
+    reciters,
+    passages,
+    videosPerAccount: 3,
+  });
+
+  assert.equal(slots.length, 12);
+  assert.equal(new Set(slots.map((s) => s.reciter.id)).size, 12);
+  assert.equal(new Set(slots.map((s) => s.passage.passageKey)).size, 12);
+
+  // Force EVERY passage & reciter into cooldown to verify LRU fallback never deadlocks
+  const now = Date.now();
+  const history: UsageHistoryItem[] = passages.flatMap((p, idx) =>
+    (['quranicdeen.1', 'quranicdeen.2', 'quranicdeen.3', 'quranicdeen.4'] as const).map((acct) => ({
+      accountId: acct,
+      sessionId: `session_${idx % 5}`,
+      passageKey: p.passageKey,
+      surah: p.surah,
+      ayahStart: p.ayahStart,
+      ayahEnd: p.ayahEnd,
+      reciterId: reciters[idx % reciters.length].id,
+      usedAt: now - (passages.length - idx) * 60_000,
+    })),
+  );
+
+  const fallbackSlots = planDailyBatchSlots({
+    quranIndex,
+    reciters,
+    passages,
+    history,
+    videosPerAccount: 3,
+  });
+
+  assert.equal(fallbackSlots.length, 12);
+  assert.equal(new Set(fallbackSlots.map((s) => s.reciter.id)).size, 12);
+  assert.equal(new Set(fallbackSlots.map((s) => s.passage.passageKey)).size, 12);
+});
+
+test('sealTikTokTokenBundle / unsealTikTokTokenBundle round-trip and reject tampering', () => {
+  const orig = {
+    accountId: 'quranicdeen.1' as const,
+    accessToken: 'act_secret_sample_value',
+    refreshToken: 'rft_secret_sample_value',
+    openId: 'oid_12345',
+    username: 'my_custom_handle',
+    displayName: 'Quranic Deen One',
+    expiresAt: Date.now() + 86_400_000,
+    connectedAt: Date.now(),
+  };
+  const sealed = sealTikTokTokenBundle(orig);
+  assert.ok(sealed.startsWith('v1.'));
+  assert.equal(sealed.includes('act_secret_sample_value'), false);
+
+  const unsealed = unsealTikTokTokenBundle(sealed);
+  assert.deepEqual(unsealed, orig);
+
+  // Tamper with ciphertext / tag
+  const parts = sealed.split('.');
+  const flipped = parts[3].slice(0, -2) + (parts[3].endsWith('AA') ? 'BB' : 'AA');
+  assert.throws(() => unsealTikTokTokenBundle(`${parts[0]}.${parts[1]}.${parts[2]}.${flipped}`));
+});
+
+test('assertAllowedAudioUrl allows trusted Quran CDNs and blocks SSRF targets', () => {
+  assert.doesNotThrow(() => assertAllowedAudioUrl('https://download.quranicaudio.com/quran/abdulbaset/001.mp3'));
+  assert.doesNotThrow(() => assertAllowedAudioUrl('https://verses.quran.com/Alafasy/mp3/001001.mp3'));
+  assert.throws(() => assertAllowedAudioUrl('http://127.0.0.1:3000/api/health'));
+  assert.throws(() => assertAllowedAudioUrl('http://localhost/secret'));
+  assert.throws(() => assertAllowedAudioUrl('http://169.254.169.254/latest/meta-data/'));
+  assert.throws(() => assertAllowedAudioUrl('https://evil.example.com/audio.mp3'));
+  assert.throws(() => assertAllowedAudioUrl('file:///etc/passwd'));
+});
+
+test('all 4 Daily Batch presets share identical pure-white benchmark styling with orientation-tuned sizes', () => {
+  const expected: Record<
+    'pure-black-9-16' | 'minimal-gold-9-16' | 'cool-silver-9-16' | 'classic-4-3',
+    {
+      backgroundMode: 'black' | 'black-16-9' | 'black-3-2' | 'black-4-3';
+      arabicSizeScale: number;
+      englishSizeScale: number;
+      lineGapPx: number;
+      verticalPositionPct: number;
+      englishMaxWidthPct: number;
+    }
+  > = {
+    'pure-black-9-16': {
+      backgroundMode: 'black',
+      arabicSizeScale: 1.24,
+      englishSizeScale: 0.64,
+      lineGapPx: 30,
+      verticalPositionPct: 45,
+      englishMaxWidthPct: 68,
+    },
+    'minimal-gold-9-16': {
+      backgroundMode: 'black-16-9',
+      arabicSizeScale: 1.00,
+      englishSizeScale: 1.00,
+      lineGapPx: 43,
+      verticalPositionPct: 50,
+      englishMaxWidthPct: 76,
+    },
+    'cool-silver-9-16': {
+      backgroundMode: 'black-3-2',
+      arabicSizeScale: 1.00,
+      englishSizeScale: 1.00,
+      lineGapPx: 43,
+      verticalPositionPct: 50,
+      englishMaxWidthPct: 80,
+    },
+    'classic-4-3': {
+      backgroundMode: 'black-4-3',
+      arabicSizeScale: 1.00,
+      englishSizeScale: 1.00,
+      lineGapPx: 43,
+      verticalPositionPct: 50,
+      englishMaxWidthPct: 86,
+    },
+  };
+  for (const [id, spec] of Object.entries(expected) as Array<[keyof typeof expected, (typeof expected)[keyof typeof expected]]>) {
+    const cfg = getVisualPresetConfig(id);
+    assert.equal(cfg.backgroundMode, spec.backgroundMode);
+    assert.equal(cfg.renderSettings.textColor, '#FFFFFF');
+    assert.equal(cfg.renderSettings.englishColorMode, 'match');
+    assert.equal(cfg.renderSettings.englishFontStyle, 'italic');
+    assert.equal(cfg.renderSettings.textOpacity, 1.0);
+    assert.equal(cfg.renderSettings.textShadowStrength, 0);
+    assert.equal(cfg.renderSettings.textGlowStrength, 0);
+    assert.equal(cfg.renderSettings.animationType, 'fade');
+    assert.equal(cfg.renderSettings.exitAnimation, 'fade-only');
+    assert.equal(cfg.renderSettings.transitionSeconds, 0.46);
+    assert.equal(cfg.renderSettings.motionDistancePx, 0);
+    assert.equal(cfg.renderSettings.arabicSizeScale, spec.arabicSizeScale);
+    assert.equal(cfg.renderSettings.englishSizeScale, spec.englishSizeScale);
+    assert.equal(cfg.renderSettings.lineGapPx, spec.lineGapPx);
+    assert.equal(cfg.renderSettings.verticalPositionPct, spec.verticalPositionPct);
+    assert.equal(cfg.renderSettings.englishMaxWidthPct, spec.englishMaxWidthPct);
+  }
+});

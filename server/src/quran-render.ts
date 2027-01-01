@@ -17,10 +17,10 @@ const ARABIC_FONT = path.join(ROOT, 'data/fonts/Quran-Arabic-DigitalKhatt.otf');
 const ENGLISH_FONT = path.join(ROOT, 'data/fonts/English-Inter-Italic.ttf');
 const OVERLAY_SCRIPT = path.join(ROOT, 'scripts/render-quran-overlay.py');
 
-export type BackgroundMode = 'original' | 'black' | 'black-4-3';
+export type BackgroundMode = 'original' | 'black' | 'black-16-9' | 'black-3-2' | 'black-4-3';
 
 export function isBlackBackgroundMode(mode: BackgroundMode | string | undefined): boolean {
-  return mode === 'black' || mode === 'black-4-3';
+  return mode === 'black' || mode === 'black-16-9' || mode === 'black-3-2' || mode === 'black-4-3';
 }
 
 function pythonExecutable() {
@@ -1714,6 +1714,12 @@ export function computeRenderDimensions(
   if (backgroundMode === 'black-4-3') {
     return { width: 1280, height: 960 };
   }
+  if (backgroundMode === 'black-3-2') {
+    return { width: 1440, height: 960 };
+  }
+  if (backgroundMode === 'black-16-9') {
+    return { width: 1920, height: 1080 };
+  }
   if (backgroundMode === 'black') {
     return { width: 1080, height: 1920 };
   }
@@ -1927,7 +1933,7 @@ export async function renderQuranVideo(args: {
         outFormat: 'yuv420p',
       });
 
-      const maxRateKbps = renderWidth * renderHeight >= 1280 * 720 ? 3200 : 2200;
+      const maxRateKbps = renderWidth * renderHeight >= 1920 * 1080 ? 4500 : renderWidth * renderHeight >= 1280 * 720 ? 3200 : 2200;
       const sourceVideoStartSec = colorInfo?.videoStartSec ?? 0;
       const sourceAudioStartSec = colorInfo?.audioStartSec ?? 0;
       const durStr = args.duration.toFixed(6);
@@ -1937,13 +1943,18 @@ export async function renderQuranVideo(args: {
         '-map', '[outv]', '-map', '0:a:0',
         '-af', audioPtsShiftFilter,
         '-t', durStr, '-r', '30', '-fps_mode', 'cfr',
+        '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact',
         '-c:v', 'libx264', '-profile:v', 'high', '-level:v', '4.1',
         '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '19',
+        '-g', '60', '-keyint_min', '60', '-sc_threshold', '0',
+        '-x264-params', 'no-info=1',
+        '-bsf:v', 'filter_units=remove_types=6',
         '-maxrate', `${maxRateKbps}k`, '-bufsize', `${maxRateKbps * 2}k`,
         '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
         '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000', '-ac', '2',
         '-movflags', '+faststart', '-max_muxing_queue_size', '4096',
-        '-map_metadata', '-1', '-map_chapters', '-1', '-metadata:s:v:0', 'rotate=0',
+        '-map_metadata', '-1', '-map_metadata:s:v', '-1', '-map_metadata:s:a', '-1', '-map_chapters', '-1',
+        '-metadata:s:v:0', 'encoder=', '-metadata:s:a:0', 'encoder=',
         temp,
       );
       await run('ffmpeg', ffmpegArgs, { timeoutMs: 20 * 60_000, signal: args.signal });
@@ -1956,7 +1967,7 @@ export async function renderQuranVideo(args: {
       const concatListPath = path.join(workDir, `quran-chunks-${Date.now()}.txt`);
       tempPassFiles.push(concatListPath);
       const concatLines: string[] = [];
-      const maxRateKbps = renderWidth * renderHeight >= 1280 * 720 ? 3200 : 2200;
+      const maxRateKbps = renderWidth * renderHeight >= 1920 * 1080 ? 4500 : renderWidth * renderHeight >= 1280 * 720 ? 3200 : 2200;
 
       for (let c = 0; c < chunks.length; c++) {
         if (args.signal?.aborted) throw new Error('Job cancelled.');
@@ -2034,10 +2045,15 @@ export async function renderQuranVideo(args: {
           '-filter_complex', filter,
           '-map', '[outv]', '-an',
           '-frames:v', String(chunk.frameCount), '-r', String(FPS), '-fps_mode', 'cfr',
+          '-fflags', '+bitexact', '-flags:v', '+bitexact',
           '-c:v', 'libx264', '-profile:v', 'high', '-level:v', '4.1',
           '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '19',
+          '-g', '60', '-keyint_min', '60', '-sc_threshold', '0',
+          '-x264-params', 'no-info=1',
+          '-bsf:v', 'filter_units=remove_types=6',
           '-maxrate', `${maxRateKbps}k`, '-bufsize', `${maxRateKbps * 2}k`,
           '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',
+          '-map_metadata', '-1', '-metadata:s:v:0', 'encoder=',
           chunkOut,
         );
         await run('ffmpeg', chunkArgs, { timeoutMs: 8 * 60_000, signal: args.signal });
@@ -2056,18 +2072,38 @@ export async function renderQuranVideo(args: {
           '-i', args.sourceVideo,
           '-map', '0:v:0', '-map', '1:a:0',
           '-c:v', 'copy',
+          '-bsf:v', 'filter_units=remove_types=6',
           '-af', concatAudioFilter,
           '-t', durStr,
+          '-fflags', '+bitexact', '-flags:a', '+bitexact',
           '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k', '-ar', '48000', '-ac', '2',
           '-movflags', '+faststart',
-          '-map_metadata', '-1', '-map_chapters', '-1', '-metadata:s:v:0', 'rotate=0',
+          '-map_metadata', '-1', '-map_metadata:s:v', '-1', '-map_metadata:s:a', '-1', '-map_chapters', '-1',
+          '-metadata:s:v:0', 'encoder=', '-metadata:s:a:0', 'encoder=',
           temp,
         ],
         { timeoutMs: 10 * 60_000, signal: args.signal },
       );
     }
 
-    await fs.rename(temp, args.outputVideo);
+    const cleanTemp = args.outputVideo.replace(/\.mp4$/i, '.clean.mp4');
+    tempPassFiles.push(cleanTemp);
+    await run(
+      'ffmpeg',
+      [
+        '-y', '-hide_banner', '-loglevel', 'error',
+        '-i', temp,
+        '-c', 'copy',
+        '-bsf:v', 'filter_units=remove_types=6',
+        '-fflags', '+bitexact',
+        '-map_metadata', '-1', '-map_metadata:s:v', '-1', '-map_metadata:s:a', '-1', '-map_chapters', '-1',
+        '-metadata:s:v:0', 'encoder=', '-metadata:s:a:0', 'encoder=',
+        '-movflags', '+faststart',
+        cleanTemp,
+      ],
+      { timeoutMs: 2 * 60_000, signal: args.signal },
+    );
+    await fs.rename(cleanTemp, args.outputVideo);
   } finally {
     await Promise.all(tempPassFiles.map((f) => fs.rm(f, { force: true }).catch(() => {})));
     await fs.rm(temp, { force: true }).catch(() => {});

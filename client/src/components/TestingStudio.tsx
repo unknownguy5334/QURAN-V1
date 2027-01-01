@@ -210,6 +210,12 @@ export function TestingStudio({
     if (backgroundMode === 'black-4-3') {
       return { renderTargetW: 1280, renderTargetH: 960 };
     }
+    if (backgroundMode === 'black-3-2') {
+      return { renderTargetW: 1440, renderTargetH: 960 };
+    }
+    if (backgroundMode === 'black-16-9') {
+      return { renderTargetW: 1920, renderTargetH: 1080 };
+    }
     if (backgroundMode === 'black') {
       return { renderTargetW: 1080, renderTargetH: 1920 };
     }
@@ -560,7 +566,7 @@ export function TestingStudio({
               >
                 {studioProjects.map((item) => (
                   <option key={item.id} value={item.id}>
-                    {item.sourceName} · {formatClock(item.duration || 0)} · {item.backgroundMode === 'black-4-3' ? 'Black 4:3' : item.backgroundMode === 'black' ? 'Black 9:16' : 'Original'}
+                    {item.sourceName} · {formatClock(item.duration || 0)} · {item.backgroundMode === 'black-4-3' ? 'Black 4:3' : item.backgroundMode === 'black-3-2' ? 'Black 3:2' : item.backgroundMode === 'black-16-9' ? 'Black 16:9' : item.backgroundMode === 'black' ? 'Black 9:16' : 'Original'}
                   </option>
                 ))}
               </select>
@@ -672,9 +678,13 @@ export function TestingStudio({
               <span className="studio-stage-dims">
                 {backgroundMode === 'black-4-3'
                   ? '1280 × 960 · Black 4:3'
-                  : backgroundMode === 'black'
-                    ? '1080 × 1920 · Black 9:16'
-                    : `${renderTargetW} × ${renderTargetH} · BT.709`}
+                  : backgroundMode === 'black-3-2'
+                    ? '1440 × 960 · Black 3:2'
+                    : backgroundMode === 'black-16-9'
+                      ? '1920 × 1080 · Black 16:9'
+                      : backgroundMode === 'black'
+                        ? '1080 × 1920 · Black 9:16'
+                        : `${renderTargetW} × ${renderTargetH} · BT.709`}
               </span>
             </div>
           </div>

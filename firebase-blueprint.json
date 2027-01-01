@@ -1,0 +1,153 @@
+{
+  "entities": {
+    "TikTokAccount": {
+      "title": "TikTok Account",
+      "description": "Metadata and encrypted opaque token bundle for one managed TikTok account.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accountId": {
+          "type": "string",
+          "enum": ["quranicdeen.1", "quranicdeen.2", "quranicdeen.3", "quranicdeen.4"]
+        },
+        "username": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "connected": { "type": "boolean" },
+        "expiresAt": { "type": "number" },
+        "visualPreset": {
+          "type": "string",
+          "enum": ["pure-black-9-16", "minimal-gold-9-16", "cool-silver-9-16", "classic-4-3"]
+        },
+        "sealedToken": { "type": "string", "maxLength": 8192 },
+        "connectedAt": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "accountId",
+        "username",
+        "displayName",
+        "connected",
+        "expiresAt",
+        "visualPreset",
+        "updatedAt"
+      ]
+    },
+    "UsageHistoryEntry": {
+      "title": "Usage History Entry",
+      "description": "Tracks a rendered Quran passage and reciter used for a managed account in a batch session.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accountId": {
+          "type": "string",
+          "enum": ["quranicdeen.1", "quranicdeen.2", "quranicdeen.3", "quranicdeen.4"]
+        },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 8, "maxLength": 16, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "passageKey": { "type": "string", "minLength": 3, "maxLength": 64, "pattern": "^[0-9]+:[0-9]+-[0-9]+$" },
+        "surah": { "type": "number" },
+        "ayahStart": { "type": "number" },
+        "ayahEnd": { "type": "number" },
+        "reciterId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reciterName": { "type": "string", "maxLength": 160 },
+        "usedAt": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "accountId",
+        "sessionId",
+        "dateKey",
+        "passageKey",
+        "surah",
+        "ayahStart",
+        "ayahEnd",
+        "reciterId",
+        "usedAt",
+        "createdAt"
+      ]
+    },
+    "BatchSession": {
+      "title": "Batch Session",
+      "description": "Summary of a daily batch generation run across the 4 managed TikTok accounts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 8, "maxLength": 16, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "status": {
+          "type": "string",
+          "enum": ["planned", "running", "completed", "partial", "failed"]
+        },
+        "totalVideos": { "type": "number" },
+        "completedVideos": { "type": "number" },
+        "uploadedVideos": { "type": "number" },
+        "reciterIdsUsed": { "type": "array" },
+        "passageKeysUsed": { "type": "array" },
+        "itemsSummary": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "sessionId",
+        "dateKey",
+        "status",
+        "totalVideos",
+        "completedVideos",
+        "uploadedVideos",
+        "reciterIdsUsed",
+        "passageKeysUsed",
+        "itemsSummary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DailyBatchSettings": {
+      "title": "Daily Batch Settings",
+      "description": "Per-user cooldown and duration preferences for automated daily batch generation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "verseAccountCooldownSessions": { "type": "number" },
+        "verseGlobalCooldownSessions": { "type": "number" },
+        "reciterAccountCooldownSessions": { "type": "number" },
+        "targetDurationMinSec": { "type": "number" },
+        "targetDurationMaxSec": { "type": "number" },
+        "hardMaxDurationSec": { "type": "number" },
+        "autoPushToTikTok": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "verseAccountCooldownSessions",
+        "verseGlobalCooldownSessions",
+        "reciterAccountCooldownSessions",
+        "targetDurationMinSec",
+        "targetDurationMaxSec",
+        "hardMaxDurationSec",
+        "autoPushToTikTok",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}/tiktokAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/TikTokAccount" },
+      "description": "Owner-isolated TikTok account connection metadata and encrypted opaque token."
+    },
+    "/users/{uid}/usageHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/UsageHistoryEntry" },
+      "description": "Owner-isolated ledger of used Quran passages and reciters for cooldown enforcement."
+    },
+    "/users/{uid}/batchSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/BatchSession" },
+      "description": "Owner-isolated daily batch session summaries (up to 24 items)."
+    },
+    "/users/{uid}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/DailyBatchSettings" },
+      "description": "Owner-isolated cooldown, duration target, and auto-push preferences."
+    }
+  }
+}
