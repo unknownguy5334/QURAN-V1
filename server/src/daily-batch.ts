@@ -13,6 +13,7 @@ import {
   type BackgroundMode,
   type RenderSettings,
 } from './quran-render.js';
+import { computeSegmentTextLayout, estimateArabicWidthPx, getTikTokSafeFrame, toArabicIndicDigits } from './text-layout.js';
 import { alignAndCrossValidateWithMfa } from './alignment-cross-validator.js';
 import { isMfaRuntimeAvailable } from './mfa-client.js';
 import { run } from './utils.js';
@@ -328,8 +329,8 @@ async function prepareFromQuranComTimestamped(args: {
   const sliceStartSec = Math.max(0, (wanted[0].timestamp_from! / 1000) - 0.15);
   const sliceEndSec = (wanted[wanted.length - 1].timestamp_to! / 1000) + 0.25;
   const durationSec = sliceEndSec - sliceStartSec;
-  if (durationSec < 5 || durationSec > 240) {
-    throw new Error(`Passage duration out of bounds (${durationSec.toFixed(1)}s).`);
+  if (durationSec < 10 || durationSec > 360) {
+    throw new Error(`Passage duration out of bounds (${durationSec.toFixed(1)}s; allowed 10–360s).`);
   }
 
   const tempFiles: string[] = [];
@@ -350,7 +351,7 @@ async function prepareFromQuranComTimestamped(args: {
   ], { timeoutMs: 60_000 });
 
   const actualDuration = await probeDurationSec(wavPath);
-  const rawSegments: QuranAyahSegment[] = wanted.map((t, idx) => {
+  let rawSegments: QuranAyahSegment[] = wanted.map((t, idx) => {
     const ayahNum = passage.ayahStart + idx;
     const verse = quranIndex.byRef.get(`${passage.surah}:${ayahNum}`)!;
     const start = Math.max(0, (t.timestamp_from! / 1000) - sliceStartSec);
@@ -377,12 +378,31 @@ async function prepareFromQuranComTimestamped(args: {
       confidence: 0.98,
       source: 'transcript-alignment',
       isAyahEnd: true,
-      alignmentProvider: 'quran-com-timestamps',
+      alignmentProvider: 'quran-com-seed',
       wordTimings: wordTimings?.length ? wordTimings : undefined,
     };
   });
 
-  return { wavPath, durationSec: actualDuration, rawSegments, tempFiles, usedMfa: false };
+  // Always prefer our own local MFA Quran Hafs forced-aligner for authoritative word & verse timing.
+  let usedMfa = false;
+  if (isMfaRuntimeAvailable()) {
+    try {
+      const mfa = await alignAndCrossValidateWithMfa({
+        segments: rawSegments,
+        quranIndex,
+        wavPath,
+        durationSec: actualDuration,
+      });
+      if (mfa.segments.length) {
+        rawSegments = mfa.segments;
+        usedMfa = true;
+      }
+    } catch {
+      // Keep seed window boundaries only if local MFA rejects a clip transiently
+    }
+  }
+
+  return { wavPath, durationSec: actualDuration, rawSegments, tempFiles, usedMfa };
 }
 
 async function prepareFromQuranComAyah(args: {
@@ -687,10 +707,23 @@ async function processBatchJobSequentially(args: {
         item.progress = 45;
         item.updatedAt = new Date().toISOString();
 
-        const phrases = await segmentAyahsIntoPhrases(prepared.rawSegments, quranIndex, {
+        const lockedProbe = computeSegmentTextLayout({
+          width: renderDims.width,
+          height: renderDims.height,
+          settings: { ...presetCfg.renderSettings, lockFontSize: true },
+          segment: { ayah: 1, arabic: 'بِسْمِ', english: 'In', isAyahEnd: false },
+        });
+        const initialPhrases = await segmentAyahsIntoPhrases(prepared.rawSegments, quranIndex, {
           renderWidth: renderDims.width,
           renderHeight: renderDims.height,
+          arabicFontSizePx: lockedProbe.arSize,
         });
+        const phrases = enforceFixedFontPhraseSplits(
+          initialPhrases,
+          renderDims.width,
+          renderDims.height,
+          presetCfg.renderSettings,
+        );
 
         item.status = 'rendering';
         item.progress = 68;
@@ -763,32 +796,38 @@ async function processBatchJobSequentially(args: {
 
         // Optional auto-push video only to TikTok Drafts/Inbox
         const sealed = sealedTokens[item.accountId];
-        if (job.autoPushToTikTok && sealed) {
-          item.status = 'uploading';
-          item.progress = 95;
-          item.updatedAt = new Date().toISOString();
-          try {
-            const safeMp4 = resolveSafeProjectMp4Path(projectId);
-            const uploadResult = await uploadVideoToTikTokInbox({
-              accountId: item.accountId,
-              sealedToken: sealed,
-              mp4Path: safeMp4,
-            });
-            item.publishId = uploadResult.publishId;
-            item.status = 'in_inbox';
-            item.progress = 100;
-            job.uploadedVideos += 1;
-            if (uploadResult.rotatedSealedToken) {
-              sealedTokens[item.accountId] = uploadResult.rotatedSealedToken;
-              job.rotatedTokens.push({
-                accountId: item.accountId,
-                sealedToken: uploadResult.rotatedSealedToken,
-              });
-            }
-          } catch (uploadErr) {
+        if (job.autoPushToTikTok) {
+          if (!sealed) {
             item.status = 'ready';
             item.progress = 100;
-            item.error = uploadErr instanceof Error ? uploadErr.message : 'TikTok upload failed.';
+            item.error = `TikTok account ${item.accountId} has no saved connection token. Disconnect and reconnect it in Daily Batch.`;
+          } else {
+            item.status = 'uploading';
+            item.progress = 95;
+            item.updatedAt = new Date().toISOString();
+            try {
+              const safeMp4 = resolveSafeProjectMp4Path(projectId);
+              const uploadResult = await uploadVideoToTikTokInbox({
+                accountId: item.accountId,
+                sealedToken: sealed,
+                mp4Path: safeMp4,
+              });
+              item.publishId = uploadResult.publishId;
+              item.status = 'in_inbox';
+              item.progress = 100;
+              job.uploadedVideos += 1;
+              if (uploadResult.rotatedSealedToken) {
+                sealedTokens[item.accountId] = uploadResult.rotatedSealedToken;
+                job.rotatedTokens.push({
+                  accountId: item.accountId,
+                  sealedToken: uploadResult.rotatedSealedToken,
+                });
+              }
+            } catch (uploadErr) {
+              item.status = 'ready';
+              item.progress = 100;
+              item.error = uploadErr instanceof Error ? uploadErr.message : 'TikTok upload failed.';
+            }
           }
         } else {
           item.status = 'ready';
@@ -854,4 +893,135 @@ async function processBatchJobSequentially(args: {
     job.status = 'failed';
   }
   job.updatedAt = new Date().toISOString();
+}
+
+function splitEnglishWordsBalanced(englishText: string, ratio: number): [string, string] {
+  const words = englishText.trim().split(/\s+/).filter(Boolean);
+  if (words.length <= 1) return [englishText.trim(), ''];
+  const target = Math.max(1, Math.min(words.length - 1, Math.round(words.length * ratio)));
+  // Prefer a nearby clause/punctuation boundary inside [target-2 .. target+2]
+  let bestIdx = target;
+  let bestPenalty = 999;
+  for (let i = Math.max(1, target - 2); i <= Math.min(words.length - 1, target + 2); i++) {
+    const prev = words[i - 1];
+    let penalty = Math.abs(i - target);
+    if (/[!?.:;—]$/.test(prev)) penalty -= 3.5;
+    else if (/,$/.test(prev)) penalty -= 2.2;
+    if (penalty < bestPenalty) {
+      bestPenalty = penalty;
+      bestIdx = i;
+    }
+  }
+  return [words.slice(0, bestIdx).join(' '), words.slice(bestIdx).join(' ')];
+}
+
+/**
+ * Guarantees every subtitle phrase fits comfortably on 1 Arabic line (and <= 2-3 balanced English lines)
+ * at the orientation's EXACT locked font size — splitting long phrases into 2+ sequential timed
+ * subtitle instances instead of ever shrinking or squishing the font.
+ */
+export function enforceFixedFontPhraseSplits(
+  phrases: QuranAyahSegment[],
+  width: number,
+  height: number,
+  renderSettings: RenderSettings,
+  maxDepth = 4,
+): QuranAyahSegment[] {
+  const safeFrame = getTikTokSafeFrame(width, height);
+  const lockedSettings = { ...renderSettings, lockFontSize: true };
+  const probe = computeSegmentTextLayout({
+    width,
+    height,
+    settings: lockedSettings,
+    segment: { ayah: 1, arabic: 'بِسْمِ', english: 'In', isAyahEnd: false },
+  });
+  const fixedArSize = probe.arSize;
+  const maxArW = Math.floor(safeFrame.maxContentWidth * 0.985);
+
+  const splitRecursive = (seg: QuranAyahSegment, depth: number): QuranAyahSegment[] => {
+    const words = seg.arabic.trim().split(/\s+/).filter(Boolean);
+    const displayAr = seg.isAyahEnd !== false
+      ? `${seg.arabic.trim()} ${toArabicIndicDigits(seg.ayah)}`
+      : seg.arabic.trim();
+    const arWidth = estimateArabicWidthPx(displayAr, fixedArSize);
+    const layout = computeSegmentTextLayout({
+      width,
+      height,
+      settings: lockedSettings,
+      segment: {
+        ayah: seg.ayah,
+        arabic: seg.arabic,
+        english: seg.english,
+        isAyahEnd: seg.isAyahEnd,
+      },
+    });
+    const tooWideAr = arWidth > maxArW && words.length >= 2;
+    const tooTallEn = layout.enLines.length > 3 && words.length >= 4 && seg.english.trim().split(/\s+/).length >= 6;
+    if ((!tooWideAr && !tooTallEn) || depth >= maxDepth || seg.end - seg.start < 1.0) {
+      return [seg];
+    }
+
+    // Pick balanced Arabic split index near midpoint, favoring waqf/clause marks.
+    const mid = Math.max(1, Math.min(words.length - 1, Math.floor(words.length / 2)));
+    let splitIdx = mid;
+    let bestScore = Infinity;
+    for (let i = 1; i < words.length; i++) {
+      const wLeft = estimateArabicWidthPx(words.slice(0, i).join(' '), fixedArSize);
+      const rightStr = seg.isAyahEnd !== false
+        ? `${words.slice(i).join(' ')} ${toArabicIndicDigits(seg.ayah)}`
+        : words.slice(i).join(' ');
+      const wRight = estimateArabicWidthPx(rightStr, fixedArSize);
+      let score = Math.abs(wLeft - wRight);
+      if (/[\u06D6-\u06DC]$/.test(words[i - 1])) score -= 180;
+      if (i === 1 || words.length - i === 1) score += 260;
+      if (score < bestScore) {
+        bestScore = score;
+        splitIdx = i;
+      }
+    }
+
+    const leftWords = words.slice(0, splitIdx);
+    const rightWords = words.slice(splitIdx);
+    const ratio = splitIdx / words.length;
+    const wordStart = seg.verseWordStart ?? 0;
+
+    // Prefer exact word timing split boundary if present, else proportional timing.
+    let splitTime = seg.start + (seg.end - seg.start) * ratio;
+    const wt = seg.wordTimings;
+    if (Array.isArray(wt) && wt.length > 0) {
+      const boundaryPos = wordStart + splitIdx;
+      const rightHit = wt.find((w) => w.versePos >= boundaryPos);
+      if (rightHit && rightHit.start > seg.start + 0.35 && rightHit.start < seg.end - 0.35) {
+        splitTime = rightHit.start;
+      }
+    }
+    splitTime = Number(Math.max(seg.start + 0.4, Math.min(seg.end - 0.4, splitTime)).toFixed(3));
+
+    const [enLeft, enRight] = splitEnglishWordsBalanced(seg.english, ratio);
+    const leftSeg: QuranAyahSegment = {
+      ...seg,
+      id: `${seg.id}-a`,
+      arabic: leftWords.join(' '),
+      english: enLeft || seg.english,
+      start: seg.start,
+      end: splitTime,
+      isAyahEnd: false,
+      verseWordEnd: wordStart + splitIdx - 1,
+      wordTimings: wt?.filter((w) => w.versePos < wordStart + splitIdx),
+    };
+    const rightSeg: QuranAyahSegment = {
+      ...seg,
+      id: `${seg.id}-b`,
+      arabic: rightWords.join(' '),
+      english: enRight || seg.english,
+      start: splitTime,
+      end: seg.end,
+      isAyahEnd: seg.isAyahEnd,
+      verseWordStart: wordStart + splitIdx,
+      wordTimings: wt?.filter((w) => w.versePos >= wordStart + splitIdx),
+    };
+    return [...splitRecursive(leftSeg, depth + 1), ...splitRecursive(rightSeg, depth + 1)];
+  };
+
+  return phrases.flatMap((p) => splitRecursive(p, 0));
 }

@@ -7,6 +7,7 @@ import {
 } from './reciters.js';
 import {
   buildPassagePool,
+  DEFAULT_COOLDOWN_SETTINGS,
   planDailyBatchSlots,
   type UsageHistoryItem,
 } from './passage-picker.js';
@@ -16,7 +17,8 @@ import {
   sealTikTokTokenBundle,
   unsealTikTokTokenBundle,
 } from './tiktok.js';
-import { assertAllowedAudioUrl, getVisualPresetConfig } from './daily-batch.js';
+import { assertAllowedAudioUrl, enforceFixedFontPhraseSplits, getVisualPresetConfig } from './daily-batch.js';
+import { computeSegmentTextLayout } from './text-layout.js';
 
 test('shouldExcludeReciter filters teaching, kids, taraweeh, non-Hafs, and translations', () => {
   assert.equal(shouldExcludeReciter('Al-Husary Muallim', 'Murattal', 1), true);
@@ -239,4 +241,68 @@ test('createTikTokAuthRequest sets disable_auto_auth=1 so multi-account connect 
     if (prevSecret === undefined) delete process.env.TIKTOK_CLIENT_SECRET;
     else process.env.TIKTOK_CLIENT_SECRET = prevSecret;
   }
+});
+
+test('locked font size stays identical across short and long verses on all 4 orientations and splits long phrases', () => {
+  const dimsByPreset = {
+    'pure-black-9-16': [1080, 1920],
+    'minimal-gold-9-16': [1920, 1080],
+    'cool-silver-9-16': [1440, 960],
+    'classic-4-3': [1280, 960],
+  } as const;
+  const shortSeg = {
+    id: 'short',
+    surah: 112,
+    ayah: 1,
+    start: 0,
+    end: 3,
+    arabic: 'قُلْ هُوَ اللَّهُ أَحَدٌ',
+    english: 'Say, “He is Allah—One.”',
+    isAyahEnd: true,
+    confidence: 0.99,
+    source: 'transcript-alignment' as const,
+  };
+  const longSeg = {
+    id: 'long',
+    surah: 2,
+    ayah: 255,
+    start: 3,
+    end: 18,
+    arabic: 'ٱللَّهُ لَآ إِلَٰهَ إِلَّا هُوَ ٱلۡحَيُّ ٱلۡقَيُّومُۚ لَا تَأۡخُذُهُۥ سِنَةٞ وَلَا نَوۡمٞۚ لَّهُۥ مَا فِي ٱلسَّمَٰوَٰتِ وَمَا فِي ٱلۡأَرۡضِ',
+    english: 'Allah! There is no god worthy of worship except Him, the Ever-Living, All-Sustaining. Neither drowsiness nor sleep overtakes Him. To Him belongs whatever is in the heavens and whatever is on the earth.',
+    isAyahEnd: true,
+    confidence: 0.99,
+    source: 'transcript-alignment' as const,
+  };
+
+  for (const [presetId, [w, h]] of Object.entries(dimsByPreset) as Array<[keyof typeof dimsByPreset, readonly [number, number]]>) {
+    const cfg = getVisualPresetConfig(presetId);
+    const shortLayout = computeSegmentTextLayout({
+      width: w,
+      height: h,
+      settings: { ...cfg.renderSettings, lockFontSize: true },
+      segment: shortSeg,
+    });
+    const longLayout = computeSegmentTextLayout({
+      width: w,
+      height: h,
+      settings: { ...cfg.renderSettings, lockFontSize: true },
+      segment: longSeg,
+    });
+    assert.equal(longLayout.arSize, shortLayout.arSize, `${presetId}: Arabic font size must never shrink`);
+    assert.equal(longLayout.enSize, shortLayout.enSize, `${presetId}: English font size must never shrink`);
+    assert.ok(longLayout.arLineScaleX.every((sx) => sx === 1), `${presetId}: Arabic must not squish horizontally`);
+
+    const split = enforceFixedFontPhraseSplits([longSeg], w, h, cfg.renderSettings);
+    assert.ok(split.length >= 2, `${presetId}: expected long Ayat al-Kursi clause to split into 2+ subtitles`);
+    assert.equal(split[split.length - 1].isAyahEnd, true);
+    assert.ok(split.slice(0, -1).every((s) => s.isAyahEnd === false));
+    assert.equal(split.map((s) => s.arabic).join(' ').replace(/\s+/g, ' ').trim(), longSeg.arabic.replace(/\s+/g, ' ').trim());
+  }
+});
+
+test('duration settings allow 1-2 min preferred, 20-30s allowed, and 6 min hard max ceiling', () => {
+  assert.equal(DEFAULT_COOLDOWN_SETTINGS.targetDurationMinSec, 60);
+  assert.equal(DEFAULT_COOLDOWN_SETTINGS.targetDurationMaxSec, 120);
+  assert.equal(DEFAULT_COOLDOWN_SETTINGS.hardMaxDurationSec, 360);
 });

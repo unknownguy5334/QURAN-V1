@@ -150,9 +150,9 @@ service cloud.firestore {
         && data.verseAccountCooldownSessions is int && data.verseAccountCooldownSessions >= 0 && data.verseAccountCooldownSessions <= 500
         && data.verseGlobalCooldownSessions is int && data.verseGlobalCooldownSessions >= 0 && data.verseGlobalCooldownSessions <= 500
         && data.reciterAccountCooldownSessions is int && data.reciterAccountCooldownSessions >= 0 && data.reciterAccountCooldownSessions <= 500
-        && data.targetDurationMinSec is int && data.targetDurationMinSec >= 15 && data.targetDurationMinSec <= 180
-        && data.targetDurationMaxSec is int && data.targetDurationMaxSec >= data.targetDurationMinSec && data.targetDurationMaxSec <= 180
-        && data.hardMaxDurationSec is int && data.hardMaxDurationSec >= 45 && data.hardMaxDurationSec <= 300
+        && data.targetDurationMinSec is int && data.targetDurationMinSec >= 10 && data.targetDurationMinSec <= 300
+        && data.targetDurationMaxSec is int && data.targetDurationMaxSec >= data.targetDurationMinSec && data.targetDurationMaxSec <= 300
+        && data.hardMaxDurationSec is int && data.hardMaxDurationSec >= 30 && data.hardMaxDurationSec <= 360
         && data.autoPushToTikTok is bool
         && data.updatedAt is timestamp && data.updatedAt == request.time;
     }

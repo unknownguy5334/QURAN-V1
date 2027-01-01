@@ -834,7 +834,12 @@ function buildSegmentSvg(args: {
   const includeEnglish = args.includeEnglish !== false && settings.showEnglish;
   const resolutionScale = Math.min(width, height) / 720;
   const enLetterSpacing = Number((settings.englishLetterSpacing * resolutionScale).toFixed(2));
-  const layout = computeSegmentTextLayout({ width, height, settings, segment });
+  const layout = computeSegmentTextLayout({
+    width,
+    height,
+    settings: isBlackBackgroundMode(backgroundMode) ? { ...settings, lockFontSize: true } : settings,
+    segment,
+  });
   const {
     arSize,
     enSize,

@@ -66,9 +66,10 @@ const STATUS_LABELS: Record<BatchItemStatus, string> = {
 };
 
 function sourceBadgeLabel(source: CleanReciter['source'], hasMfa = false): string {
-  if (source === 'quran-com-timestamped') return 'Quran.com TS';
-  if (source === 'quran-com-ayah') return 'Quran.com Ayah';
-  return hasMfa ? 'QuranicAudio + MFA' : 'QuranicAudio';
+  if (hasMfa) return 'MFA Quran Hafs';
+  if (source === 'quran-com-timestamped') return 'Quran.com audio';
+  if (source === 'quran-com-ayah') return 'Ayah audio';
+  return 'QuranicAudio';
 }
 
 export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: DailyBatchPanelProps) {
@@ -434,6 +435,8 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
       }
     }
 
+    const connectedTargets = MANAGED_TIKTOK_ACCOUNTS.filter((a) => Boolean(sealedTokens[a]));
+    const missingTargets = MANAGED_TIKTOK_ACCOUNTS.filter((a) => !sealedTokens[a]);
     try {
       const job = await startBatchRenderJob({
         slots: planToRun,
@@ -446,7 +449,10 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
       if (canWriteCloud && user) {
         void saveBatchSession(user.uid, job).catch(() => {});
       }
-      setNotice({ type: 'info', text: `Started generating ${job.totalVideos} Quran videos sequentially.` });
+      const pushSummary = settings.autoPushToTikTok
+        ? ` Auto-push active for: ${connectedTargets.length ? connectedTargets.join(', ') : 'none (connect accounts first)'}${missingTargets.length && connectedTargets.length ? ` · Missing: ${missingTargets.join(', ')}` : ''}.`
+        : '';
+      setNotice({ type: 'info', text: `Started generating ${job.totalVideos} Quran videos sequentially.${pushSummary}` });
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not start batch job.' });
     }
@@ -794,7 +800,9 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
                   {item.error && <small className="batch-job-error">{item.error}</small>}
                 </div>
                 <div className="batch-job-right">
-                  <span className={`batch-status-badge ${item.status}`}>{STATUS_LABELS[item.status]}</span>
+                  <span className={`batch-status-badge ${item.status === 'ready' && item.error ? 'failed' : item.status}`}>
+                    {item.status === 'ready' && item.error ? 'Draft Upload Failed' : STATUS_LABELS[item.status]}
+                  </span>
                   {item.projectId && item.outputUrl && (
                     <div className="batch-item-actions">
                       <a className="editor-ghost-btn" href={`${item.outputUrl}?download=1`} download={`Quran-${item.passage.passageKey.replace(':', '_')}.mp4`}>
@@ -899,6 +907,53 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
                   max={40}
                   value={settings.reciterAccountCooldownSessions}
                   onChange={(e) => void handleSaveSettings({ ...settings, reciterAccountCooldownSessions: Number(e.target.value) })}
+                />
+              </label>
+              <label>
+                <span>Preferred min duration: <b>{settings.targetDurationMinSec}s</b></span>
+                <input
+                  type="range"
+                  min={10}
+                  max={180}
+                  step={5}
+                  value={settings.targetDurationMinSec}
+                  onChange={(e) => {
+                    const nextMin = Number(e.target.value);
+                    void handleSaveSettings({
+                      ...settings,
+                      targetDurationMinSec: nextMin,
+                      targetDurationMaxSec: Math.max(nextMin, settings.targetDurationMaxSec),
+                    });
+                  }}
+                />
+              </label>
+              <label>
+                <span>Preferred max duration: <b>{settings.targetDurationMaxSec}s</b></span>
+                <input
+                  type="range"
+                  min={30}
+                  max={300}
+                  step={10}
+                  value={settings.targetDurationMaxSec}
+                  onChange={(e) => {
+                    const nextMax = Number(e.target.value);
+                    void handleSaveSettings({
+                      ...settings,
+                      targetDurationMaxSec: Math.max(settings.targetDurationMinSec, nextMax),
+                      hardMaxDurationSec: Math.max(nextMax, settings.hardMaxDurationSec),
+                    });
+                  }}
+                />
+              </label>
+              <label>
+                <span>Hard max ceiling (room for error): <b>{settings.hardMaxDurationSec}s</b> ({(settings.hardMaxDurationSec / 60).toFixed(1)} min)</span>
+                <input
+                  type="range"
+                  min={60}
+                  max={360}
+                  step={15}
+                  value={settings.hardMaxDurationSec}
+                  onChange={(e) => void handleSaveSettings({ ...settings, hardMaxDurationSec: Number(e.target.value) })}
                 />
               </label>
             </div>

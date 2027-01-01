@@ -86,8 +86,8 @@ export const DEFAULT_COOLDOWN_SETTINGS: CooldownSettings = {
   verseGlobalCooldownSessions: 10,
   reciterAccountCooldownSessions: 15,
   targetDurationMinSec: 60,
-  targetDurationMaxSec: 90,
-  hardMaxDurationSec: 180,
+  targetDurationMaxSec: 120,
+  hardMaxDurationSec: 360,
   autoPushToTikTok: false,
 };
 

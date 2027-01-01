@@ -1822,9 +1822,9 @@ const cooldownSettingsSchema = z.object({
   verseAccountCooldownSessions: z.number().int().min(0).max(200).optional(),
   verseGlobalCooldownSessions: z.number().int().min(0).max(200).optional(),
   reciterAccountCooldownSessions: z.number().int().min(0).max(200).optional(),
-  targetDurationMinSec: z.number().int().min(30).max(150).optional(),
-  targetDurationMaxSec: z.number().int().min(45).max(180).optional(),
-  hardMaxDurationSec: z.number().int().min(60).max(180).optional(),
+  targetDurationMinSec: z.number().int().min(10).max(300).optional(),
+  targetDurationMaxSec: z.number().int().min(10).max(300).optional(),
+  hardMaxDurationSec: z.number().int().min(30).max(360).optional(),
   autoPushToTikTok: z.boolean().optional(),
 }).optional();
 const reciterSchema = z.object({

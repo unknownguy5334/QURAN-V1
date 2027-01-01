@@ -520,11 +520,14 @@ export async function uploadVideoToTikTokInbox(args: {
 
   const initJson = (await initResp.json().catch(() => ({}))) as {
     data?: { publish_id?: string; upload_url?: string };
-    error?: { code?: string; message?: string };
+    error?: { code?: string; message?: string; log_id?: string };
   };
   if (!initResp.ok || !initJson.data?.upload_url || !initJson.data?.publish_id) {
-    const errMsg = initJson.error?.message || initJson.error?.code || `HTTP ${initResp.status}`;
-    throw new Error(`TikTok Drafts/Inbox upload init failed: ${errMsg}`);
+    const code = initJson.error?.code || '';
+    const message = initJson.error?.message || '';
+    const logId = initJson.error?.log_id ? ` [log_id=${initJson.error.log_id}]` : '';
+    const detail = [code, message].filter(Boolean).join(': ') || `HTTP ${initResp.status}`;
+    throw new Error(`TikTok Drafts/Inbox upload init failed for ${args.accountId} (${detail})${logId}`);
   }
 
   const uploadUrl = initJson.data.upload_url;

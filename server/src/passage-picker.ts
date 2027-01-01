@@ -43,8 +43,8 @@ export const DEFAULT_COOLDOWN_SETTINGS: CooldownSettings = {
   verseGlobalCooldownSessions: 10,
   reciterAccountCooldownSessions: 15,
   targetDurationMinSec: 60,
-  targetDurationMaxSec: 90,
-  hardMaxDurationSec: 180,
+  targetDurationMaxSec: 120,
+  hardMaxDurationSec: 360,
   autoPushToTikTok: false,
 };
 
@@ -165,7 +165,7 @@ export function estimatePassageDurationSec(
   }
   // Typical measured Hafs murattal pace (~1.25s/word + ~1.1s pause per ayah)
   const ayahs = Math.max(1, ayahEnd - ayahStart + 1);
-  return Math.max(15, Math.round(words * 1.25 + ayahs * 1.1));
+  return Math.max(8, Math.round(words * 1.25 + ayahs * 1.1));
 }
 
 export function buildPassagePool(quranIndex: QuranIndex): PassageCandidate[] {
@@ -178,8 +178,9 @@ export function buildPassagePool(quranIndex: QuranIndex): PassageCandidate[] {
     if (seen.has(key)) continue;
     seen.add(key);
     const est = estimatePassageDurationSec(quranIndex, spec.surah, spec.start, spec.end);
-    // Keep within hard ceiling (up to 180s) and allow short full surahs too
-    if (est > 180) continue;
+    // Never under 10s (unless a standalone self-contained verse/surah); max 6 minutes (360s) with room for error.
+    if (est > 360) continue;
+    if (est < 10 && !(spec.full || spec.start === spec.end)) continue;
     pool.push({
       passageKey: key,
       surah: spec.surah,
@@ -213,7 +214,7 @@ export async function maybeEnrichPassagesWithGemini(
             {
               role: 'user',
               parts: [{
-                text: 'Suggest 6 self-contained, complete-meaning Quran passages (60 to 90 seconds recited, never starting mid-story or with an unresolved pronoun). Return ONLY a JSON array of objects with numeric fields: surah, ayahStart, ayahEnd, and short title.',
+                text: 'Suggest 6 self-contained, complete-meaning Quran passages (preferred 60 to 120 seconds recited, allowed up to 5 minutes, never starting mid-story or with an unresolved pronoun). Return ONLY a JSON array of objects with numeric fields: surah, ayahStart, ayahEnd, and short title.',
               }],
             },
           ],
@@ -238,7 +239,7 @@ export async function maybeEnrichPassagesWithGemini(
       const key = `${s}:${a1}-${a2}`;
       if (seen.has(key)) continue;
       const est = estimatePassageDurationSec(quranIndex, s, a1, a2);
-      if (est < 45 || est > 180) continue;
+      if (est < 10 || est > 360) continue;
       seen.add(key);
       extras.push({
         passageKey: key,
@@ -397,9 +398,13 @@ export function planDailyBatchSlots(args: {
         blockedKeys: vBlocked,
         lastUsedAt: vLast,
         prefer: (p) => {
-          if (p.estimatedSec >= settings.targetDurationMinSec && p.estimatedSec <= settings.targetDurationMaxSec) return 3;
-          if (p.estimatedSec >= 45 && p.estimatedSec <= settings.hardMaxDurationSec) return 2;
-          return 1;
+          // 1-2 min (60-120s) strongly preferred; 2-5 min (121-300s) allowed next; 20-59s fine; <20s or 5-6 min buffer last.
+          if (p.estimatedSec >= settings.targetDurationMinSec && p.estimatedSec <= settings.targetDurationMaxSec) return 4;
+          if (p.estimatedSec > settings.targetDurationMaxSec && p.estimatedSec <= 300) return 3;
+          if (p.estimatedSec >= 30 && p.estimatedSec < settings.targetDurationMinSec) return 2;
+          if (p.estimatedSec >= 20 && p.estimatedSec < 30) return 1;
+          if (p.estimatedSec > 300 && p.estimatedSec <= settings.hardMaxDurationSec) return 1;
+          return 0;
         },
       });
       if (!pickedPassage) break;
@@ -480,7 +485,14 @@ export function swapBatchSlot(args: {
       usedInSession: exclude,
       blockedKeys: new Set(),
       lastUsedAt: lastUsed,
-      prefer: (p) => (p.estimatedSec >= settings.targetDurationMinSec && p.estimatedSec <= settings.targetDurationMaxSec ? 3 : 1),
+      prefer: (p) => {
+        if (p.estimatedSec >= settings.targetDurationMinSec && p.estimatedSec <= settings.targetDurationMaxSec) return 4;
+        if (p.estimatedSec > settings.targetDurationMaxSec && p.estimatedSec <= 300) return 3;
+        if (p.estimatedSec >= 30 && p.estimatedSec < settings.targetDurationMinSec) return 2;
+        if (p.estimatedSec >= 20 && p.estimatedSec < 30) return 1;
+        if (p.estimatedSec > 300 && p.estimatedSec <= settings.hardMaxDurationSec) return 1;
+        return 0;
+      },
     });
     if (replacement) {
       nextSlots[idx] = { ...current, passage: replacement };

@@ -240,10 +240,10 @@ export function TestingStudio({
       computeSegmentTextLayout({
         width: renderTargetW,
         height: renderTargetH,
-        settings,
+        settings: isBlackBackgroundMode(backgroundMode) ? { ...settings, lockFontSize: true } : settings,
         segment: activeSegment,
       }),
-    [renderTargetW, renderTargetH, settings, activeSegment],
+    [renderTargetW, renderTargetH, backgroundMode, settings, activeSegment],
   );
   const safeFrame = textLayout.safeFrame;
   const safeLeftPct = (safeFrame.left / renderTargetW) * 100;
@@ -893,7 +893,7 @@ export function TestingStudio({
                       : computeSegmentTextLayout({
                           width: renderTargetW,
                           height: renderTargetH,
-                          settings,
+                          settings: isBlackBackgroundMode(backgroundMode) ? { ...settings, lockFontSize: true } : settings,
                           segment: seg,
                         });
                     const arPx = segLayout.arSize * previewScaleFromRender;

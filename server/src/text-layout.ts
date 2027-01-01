@@ -10,6 +10,7 @@ export interface TextLayoutSettingsInput {
   showAyahNumber: boolean;
   verseRefPosition: 'none' | 'above-arabic' | 'below-english' | 'top-corner' | 'bottom-corner';
   textBackdrop: 'none' | 'soft-pill' | 'glass-card';
+  lockFontSize?: boolean;
 }
 
 export interface TextLayoutSegmentInput {
@@ -600,12 +601,13 @@ export function computeSegmentTextLayout(args: {
     : segment.arabic.trim();
   const displayEnglish = applyEnglishCase(segment.english.trim(), settings.englishCase);
 
-  // Step 1: Prefer one Arabic line, as in the supplied manual edits. First reduce the font
-  // only as far as the comfortable floor; if it is still just slightly too wide, apply a
-  // restrained horizontal fit (never more than 12% compression) before wrapping.
+  const lockFontSize = Boolean(settings.lockFontSize);
+  // Step 1: Prefer one Arabic line, as in the supplied manual edits. When lockFontSize is true,
+  // NEVER shrink or horizontally compress Arabic or English — keep exact constant font sizes across
+  // every subtitle in the video (long ayahs are split into consecutive subtitle phrases upstream).
   const singleLineWidthAtBase = estimateArabicWidthPx(displayArabic, baseArSize);
   let arSize = baseArSize;
-  if (singleLineWidthAtBase > maxArabicWidth && singleLineWidthAtBase > 0) {
+  if (!lockFontSize && singleLineWidthAtBase > maxArabicWidth && singleLineWidthAtBase > 0) {
     const idealFitArSize = Math.floor((baseArSize * maxArabicWidth * ARABIC_FIT_HEADROOM) / singleLineWidthAtBase);
     arSize = Math.max(comfortSingleLineArFloor, Math.min(baseArSize, idealFitArSize));
     while (arSize > comfortSingleLineArFloor && estimateArabicWidthPx(displayArabic, arSize) > maxArabicWidth * ARABIC_FIT_HEADROOM) {
@@ -630,13 +632,13 @@ export function computeSegmentTextLayout(args: {
         })
       : [];
 
-    // Keep a near-fitting Ayah on one line using a very small centered X-scale adjustment.
-    // Long Ayahs are still wrapped; we never squeeze text by more than 12% to force a single line.
+    // Keep a near-fitting Ayah on one line using a very small centered X-scale adjustment when unlocked.
+    // When lockFontSize is enabled, never compress horizontally and never shrink font size.
     const oneLineWidth = estimateArabicWidthPx(displayArabic, arSize);
     const oneLineScale = oneLineWidth > 0
       ? Math.min(1, (maxArabicWidth * ARABIC_FIT_HEADROOM) / oneLineWidth)
       : 1;
-    if (oneLineScale >= MAX_ARABIC_HORIZONTAL_COMPRESSION) {
+    if (oneLineScale >= (lockFontSize ? 1 : MAX_ARABIC_HORIZONTAL_COMPRESSION)) {
       arLines = [displayArabic];
     } else {
       arLines = wrapBalancedWords(displayArabic, maxArabicWidth, arSize, true, 0);
@@ -645,6 +647,8 @@ export function computeSegmentTextLayout(args: {
     arStep = Math.round(arSize * (isPortrait ? 1.32 : 1.30));
     enStep = Math.round(enSize * (isPortrait ? 1.24 : 1.16));
     groupHeight = arLines.length * arStep + (settings.showEnglish ? gap + enLines.length * enStep : 0);
+
+    if (lockFontSize) break;
 
     const tooTall = groupHeight > maxGroupHeight;
     const tooManyEnLines = settings.showEnglish && enLines.length > maxEnLinesTarget && enSize > minEnSize;
@@ -661,7 +665,7 @@ export function computeSegmentTextLayout(args: {
   }
 
   // Landscape references make Arabic distinctly larger (~1.8x in benchmark); portrait keeps near-equal line sizes.
-  if (!isPortrait && settings.showEnglish && arSize < Math.round(enSize * 1.42)) {
+  if (!lockFontSize && !isPortrait && settings.showEnglish && arSize < Math.round(enSize * 1.42)) {
     enSize = Math.max(minEnSize, Math.floor(arSize / 1.42));
     const forceEnSentenceSplit = hasCleanInternalSentenceBreak(displayEnglish, maxEnglishWidth, enSize, enLetterSpacing);
     enLines = wrapBalancedWords(displayEnglish, maxEnglishWidth, enSize, false, enLetterSpacing, {
@@ -682,12 +686,14 @@ export function computeSegmentTextLayout(args: {
   const stackTop = clampedStackTop;
   const top = stackTop + (hasTopRef ? refBlockHeight : 0);
 
-  const arLineScaleX = arLines.map((line) => {
-    const rawWidth = estimateArabicWidthPx(line, arSize);
-    return rawWidth > maxArabicWidth && rawWidth > 0
-      ? Math.max(0.01, Math.min(1, (maxArabicWidth * ARABIC_FIT_HEADROOM) / rawWidth))
-      : 1;
-  });
+  const arLineScaleX = lockFontSize
+    ? arLines.map(() => 1)
+    : arLines.map((line) => {
+        const rawWidth = estimateArabicWidthPx(line, arSize);
+        return rawWidth > maxArabicWidth && rawWidth > 0
+          ? Math.max(0.01, Math.min(1, (maxArabicWidth * ARABIC_FIT_HEADROOM) / rawWidth))
+          : 1;
+      });
   const maxArLineW = Math.max(...arLines.map((l, i) => estimateArabicWidthPx(l, arSize) * arLineScaleX[i]), 32);
   const maxEnLineW = settings.showEnglish && enLines.length
     ? Math.max(...enLines.map((l) => estimateEnglishWidthPx(l, enSize, enLetterSpacing)), 32)

@@ -249,6 +249,7 @@ export function shouldSplitAyahPhrase(
   durationSec?: number,
   pauseAfterIndices?: Set<number>,
   maxArabicWidthPx = DEFAULT_SAFE_ARABIC_MAX_PX,
+  arabicFontSizePx = 54,
 ): boolean {
   if (arabicWords.length <= 1) return false;
   if (pauseAfterIndices && pauseAfterIndices.size > 0) return true;
@@ -264,8 +265,8 @@ export function shouldSplitAyahPhrase(
     }
   }
   const safeMaxPx = Math.max(480, maxArabicWidthPx);
-  // If too wide to render comfortably on ONE line inside target safe bounds, prefer consecutive 1-line phrases.
-  if (arabicWords.length >= 4 && estimateArabicWidthPx(text, 54) > safeMaxPx) {
+  // If too wide to render comfortably on ONE line inside target safe bounds at the locked font size, split into consecutive 1-line phrases.
+  if (arabicWords.length >= 2 && estimateArabicWidthPx(text, arabicFontSizePx) > safeMaxPx) {
     return true;
   }
   // Keep compact 4-word single-breath single-line Ayahs together (avoid unbalanced 2-word flash captions like 36:59).
@@ -412,6 +413,7 @@ export function chunkArabicPhraseIndices(
   pauseAfterIndices?: Set<number>,
   forceSplit = false,
   maxArabicWidthPx = DEFAULT_SAFE_ARABIC_MAX_PX,
+  arabicFontSizePx = 54,
 ): PhraseRange[] {
   const n = arabicWords.length;
   if (n <= 0) return [];
@@ -437,8 +439,8 @@ export function chunkArabicPhraseIndices(
 
       const sliceText = arabicWords.slice(start, end).join(' ');
       const baseChars = countArabicBaseChars(sliceText);
-      const widthAt60 = estimateArabicWidthPx(sliceText, 60);
-      const widthAt54 = estimateArabicWidthPx(sliceText, 54);
+      const widthAt60 = estimateArabicWidthPx(sliceText, Math.max(60, arabicFontSizePx));
+      const widthAtTarget = estimateArabicWidthPx(sliceText, arabicFontSizePx);
 
       let spanScore = 0;
       if (len === 4) spanScore += 50;
@@ -452,9 +454,9 @@ export function chunkArabicPhraseIndices(
 
       if (baseChars > 34) spanScore -= (baseChars - 34) * 5.0;
       if (baseChars > 42) spanScore -= 45;
-      // Strongly prefer phrases that render cleanly on ONE line without crowding or wrapping.
-      if (widthAt60 <= safeMaxPx) spanScore += 18;
-      else if (widthAt54 > safeMaxPx) spanScore -= (widthAt54 - safeMaxPx) * 0.65;
+      // Strongly prefer phrases that render cleanly on ONE line at the locked font size without crowding or wrapping.
+      if (widthAtTarget <= safeMaxPx) spanScore += 26;
+      else spanScore -= (widthAtTarget - safeMaxPx) * 1.15;
 
       const splitBonus = start > 0 ? boundaryScore(arabicWords, start - 1, pauseAfterIndices) : 0;
       const total = dp[start] + spanScore + splitBonus;
@@ -1924,6 +1926,7 @@ export function splitAyahOccurrenceDeterministic(
   speechIntervals?: Array<{ start: number; end: number }>,
   deferEnglishAlignment = false,
   maxArabicWidthPx = DEFAULT_SAFE_ARABIC_MAX_PX,
+  arabicFontSizePx = 54,
 ): QuranAyahSegment[] {
   const allArabicWords = getDisplayArabicWords(verse.arabic);
   const totalWords = allArabicWords.length;
@@ -1966,9 +1969,9 @@ export function splitAyahOccurrenceDeterministic(
 
   const pauseIndices = detectPauseIndices(verseWordStart, segment.wordTimings, sliceWords.length);
   const durationSec = Math.max(0, (segment.end ?? 0) - (segment.start ?? 0));
-  const shouldSplit = shouldSplitAyahPhrase(sliceWords, verse.english, durationSec, pauseIndices, maxArabicWidthPx);
+  const shouldSplit = shouldSplitAyahPhrase(sliceWords, verse.english, durationSec, pauseIndices, maxArabicWidthPx, arabicFontSizePx);
   let chunks = (shouldSplit || pauseIndices.size > 0)
-    ? chunkArabicPhraseIndices(sliceWords, pauseIndices, shouldSplit, maxArabicWidthPx)
+    ? chunkArabicPhraseIndices(sliceWords, pauseIndices, shouldSplit, maxArabicWidthPx, arabicFontSizePx)
     : [{ startIdx: 0, endIdx: sliceWords.length - 1 }];
 
   // Do not place a caption boundary inside Arabic construct heads or verb+subject/prepositional complements.
@@ -2123,9 +2126,14 @@ export async function segmentAyahsIntoPhrases(
     translationAligner?: PhraseTranslationAligner;
     renderWidth?: number;
     renderHeight?: number;
+    arabicFontSizePx?: number;
   } = {},
 ): Promise<QuranAyahSegment[]> {
-  const maxArabicWidthPx = Math.round(getTikTokSafeFrame(options.renderWidth ?? 1080, options.renderHeight ?? 1920).maxContentWidth * 1.12);
+  const safeFrame = getTikTokSafeFrame(options.renderWidth ?? 1080, options.renderHeight ?? 1920);
+  const arabicFontSizePx = options.arabicFontSizePx ?? 54;
+  const maxArabicWidthPx = options.arabicFontSizePx
+    ? Math.round(safeFrame.maxContentWidth * 0.96)
+    : Math.round(safeFrame.maxContentWidth * 1.12);
   const out: QuranAyahSegment[] = [];
   const occurrenceGroups: Array<{
     id: string;
@@ -2145,7 +2153,7 @@ export async function segmentAyahsIntoPhrases(
     );
     const start = out.length;
     const defer = Boolean(options.translationAligner) && !isWholeAyahFallback;
-    out.push(...splitAyahOccurrenceDeterministic(segment, verse, options.speechIntervals, defer, maxArabicWidthPx));
+    out.push(...splitAyahOccurrenceDeterministic(segment, verse, options.speechIntervals, defer, maxArabicWidthPx, arabicFontSizePx));
     if (isWholeAyahFallback) continue;
     const end = out.length;
     const totalWords = getDisplayArabicWords(verse.arabic).length;
