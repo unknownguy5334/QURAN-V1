@@ -112,6 +112,7 @@ export type BatchItemStatus =
   | 'uploading'
   | 'in_inbox'
   | 'ready'
+  | 'cancelled'
   | 'failed';
 
 export interface BatchJobItem {
@@ -134,7 +135,7 @@ export interface BatchJobItem {
 export interface BatchJob {
   sessionId: string;
   dateKey: string;
-  status: 'planned' | 'running' | 'completed' | 'partial' | 'failed';
+  status: 'planned' | 'running' | 'completed' | 'partial' | 'cancelled' | 'failed';
   autoPushToTikTok: boolean;
   totalVideos: number;
   completedVideos: number;
@@ -281,4 +282,10 @@ export function listBatchRenderJobs(): Promise<{ jobs: BatchJob[] }> {
 
 export function fetchBatchRenderJob(sessionId: string): Promise<BatchJob> {
   return apiJson<BatchJob>(`/api/daily-batch/jobs/${encodeURIComponent(sessionId)}`);
+}
+
+export function cancelBatchRenderJob(sessionId: string): Promise<BatchJob> {
+  return apiJson<BatchJob>(`/api/daily-batch/jobs/${encodeURIComponent(sessionId)}/cancel`, {
+    method: 'POST',
+  });
 }

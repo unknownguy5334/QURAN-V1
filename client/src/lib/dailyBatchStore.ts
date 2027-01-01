@@ -55,7 +55,7 @@ export interface StoredBatchSession {
   ownerId: string;
   sessionId: string;
   dateKey: string;
-  status: 'planned' | 'running' | 'completed' | 'partial' | 'failed';
+  status: 'planned' | 'running' | 'completed' | 'partial' | 'cancelled' | 'failed';
   totalVideos: number;
   completedVideos: number;
   uploadedVideos: number;
@@ -417,12 +417,18 @@ export async function saveBatchSession(uid: string, job: BatchJob): Promise<void
     const reciterIdsUsed = Array.from(new Set(job.items.map((it) => it.reciter.id))).slice(0, 24);
     const passageKeysUsed = Array.from(new Set(job.items.map((it) => it.passage.passageKey))).slice(0, 24);
 
+    // Firestore rules allow ['planned', 'running', 'completed', 'partial', 'failed']
+    const firestoreStatus: 'planned' | 'running' | 'completed' | 'partial' | 'failed' =
+      job.status === 'cancelled'
+        ? (job.completedVideos > 0 ? 'partial' : 'failed')
+        : job.status;
+
     if (!snap.exists()) {
       await setDoc(ref, {
         ownerId: uid,
         sessionId: job.sessionId,
         dateKey: job.dateKey,
-        status: job.status,
+        status: firestoreStatus,
         totalVideos: Math.min(24, job.totalVideos),
         completedVideos: Math.min(24, job.completedVideos),
         uploadedVideos: Math.min(24, job.uploadedVideos),
@@ -438,7 +444,7 @@ export async function saveBatchSession(uid: string, job: BatchJob): Promise<void
     const existingStatus = String(snap.data()?.status || 'running');
     if (existingStatus === 'planned' || existingStatus === 'running') {
       await updateDoc(ref, {
-        status: job.status,
+        status: firestoreStatus,
         completedVideos: Math.min(24, job.completedVideos),
         uploadedVideos: Math.min(24, job.uploadedVideos),
         reciterIdsUsed,
@@ -449,7 +455,7 @@ export async function saveBatchSession(uid: string, job: BatchJob): Promise<void
     } else {
       // Completed/partial/failed docs only allow status, uploadedVideos, itemsSummary, updatedAt
       await updateDoc(ref, {
-        status: job.status,
+        status: firestoreStatus,
         uploadedVideos: Math.min(24, job.uploadedVideos),
         itemsSummary,
         updatedAt: serverTimestamp(),

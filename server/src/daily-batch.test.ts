@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   deduplicateReciters,
+  getSeedReciters,
   shouldExcludeReciter,
   type CleanReciter,
 } from './reciters.js';
@@ -17,7 +18,16 @@ import {
   sealTikTokTokenBundle,
   unsealTikTokTokenBundle,
 } from './tiktok.js';
-import { assertAllowedAudioUrl, enforceFixedFontPhraseSplits, getVisualPresetConfig } from './daily-batch.js';
+import {
+  assertAllowedAudioUrl,
+  buildQuranComTimestampedSlicePlan,
+  cancelDailyBatchJob,
+  enforceFixedFontPhraseSplits,
+  getBatchJob,
+  getVisualPresetConfig,
+  normalizeQuranComChapterWordTimings,
+  startDailyBatchJob,
+} from './daily-batch.js';
 import { computeSegmentTextLayout } from './text-layout.js';
 
 test('shouldExcludeReciter filters teaching, kids, taraweeh, non-Hafs, and translations', () => {
@@ -306,3 +316,114 @@ test('duration settings allow 1-2 min preferred, 20-30s allowed, and 6 min hard 
   assert.equal(DEFAULT_COOLDOWN_SETTINGS.targetDurationMaxSec, 120);
   assert.equal(DEFAULT_COOLDOWN_SETTINGS.hardMaxDurationSec, 360);
 });
+
+test('getSeedReciters excludes Muallim and segmentless IDs while keeping >= 12 non-full-surah verified reciters', () => {
+  const seeds = getSeedReciters();
+  const tsIds = new Set(seeds.filter((r) => r.source === 'quran-com-timestamped').map((r) => r.sourceId));
+  assert.equal(tsIds.has(12), false, 'Husary Muallim (id 12) must not be in timestamped pool');
+  assert.equal(tsIds.has(104), false, 'Segmentless chapter reciter 104 must not be marked timestamped');
+  assert.equal(tsIds.has(159), false, 'Segmentless chapter reciter 159 must not be marked timestamped');
+  assert.equal(tsIds.has(160), false, 'Segmentless chapter reciter 160 must not be marked timestamped');
+  assert.equal(tsIds.has(161), true);
+  assert.equal(tsIds.has(170), true);
+  assert.ok(seeds.filter((r) => !r.fullSurahOnly).length >= 12);
+});
+
+test('buildQuranComTimestampedSlicePlan rejects missing word segments and strips leading Bismillah on Ayah 1', () => {
+  assert.throws(() =>
+    buildQuranComTimestampedSlicePlan({
+      reciterName: 'CorruptReciter',
+      surah: 55,
+      ayahStart: 1,
+      ayahEnd: 3,
+      timestamps: [
+        { verse_key: '55:1', timestamp_from: 0, timestamp_to: 7684, segments: [] },
+        { verse_key: '55:2', timestamp_from: 7684, timestamp_to: 12000, segments: [] },
+        { verse_key: '55:3', timestamp_from: 12000, timestamp_to: 18000, segments: [] },
+      ],
+    }),
+  );
+
+  // Surah 55:1 with leading Bismillah in 0..2860ms should anchor start to word 1 (2860ms)
+  const plan55 = buildQuranComTimestampedSlicePlan({
+    reciterName: 'AbdulBaset',
+    surah: 55,
+    ayahStart: 1,
+    ayahEnd: 2,
+    timestamps: [
+      { verse_key: '55:1', timestamp_from: 0, timestamp_to: 6880, segments: [[1, 2860, 5660]] },
+      { verse_key: '55:2', timestamp_from: 6880, timestamp_to: 12000, segments: [[1, 6950, 9200], [2, 9200, 11800]] },
+    ],
+  });
+  assert.equal(plan55.firstStartMs, 2860);
+  assert.equal(Number(plan55.sliceStartSec.toFixed(3)), 2.71);
+
+  // Surah 1 Al-Fatihah Ayah 1 IS Bismillah, so start must stay anchored to timestamp_from
+  const plan1 = buildQuranComTimestampedSlicePlan({
+    reciterName: 'AbdulBaset',
+    surah: 1,
+    ayahStart: 1,
+    ayahEnd: 2,
+    timestamps: [
+      { verse_key: '1:1', timestamp_from: 200, timestamp_to: 4500, segments: [[1, 1000, 2000], [2, 2000, 4400]] },
+      { verse_key: '1:2', timestamp_from: 4500, timestamp_to: 9000, segments: [[1, 4600, 6200]] },
+    ],
+  });
+  assert.equal(plan1.firstStartMs, 200);
+});
+
+test('normalizeQuranComChapterWordTimings keeps first clean monotonic occurrence when words repeat', () => {
+  const timings = normalizeQuranComChapterWordTimings(
+    [
+      [1, 1000, 1500],
+      [2, 1500, 2200],
+      [1, 2500, 3100], // repeated word 1
+      [2, 3100, 3800], // repeated word 2
+      [3, 4000, 4000], // zero-duration artifact ignored
+      [3, 4100, 5000],
+    ],
+    4,
+    0.5,
+    6.0,
+    0.0,
+  );
+  assert.ok(timings);
+  assert.deepEqual(timings.map((t) => t.versePos), [0, 1, 2]);
+  assert.equal(timings[0].start, 1.0);
+  assert.equal(timings[1].end, 2.2);
+  assert.equal(timings[2].start, 4.1);
+});
+
+test('cancelDailyBatchJob returns null for unknown sessions and aborts running batch jobs cleanly', async () => {
+  assert.equal(cancelDailyBatchJob('nonexistent_session_id'), null);
+
+  const quranIndex = await loadQuranIndex();
+  const passages = buildPassagePool(quranIndex);
+  const reciters = getSeedReciters();
+  const slots = planDailyBatchSlots({
+    quranIndex,
+    reciters,
+    passages,
+    videosPerAccount: 1,
+  });
+
+  const started = startDailyBatchJob({
+    slots,
+    quranIndex,
+    autoPushToTikTok: false,
+    sealedTokens: {},
+  });
+  assert.equal(started.status, 'running');
+  assert.equal(started.items.length, 4);
+
+  const cancelled = cancelDailyBatchJob(started.sessionId);
+  assert.ok(cancelled);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.items.every((it) => it.status === 'cancelled'), true);
+  assert.equal(getBatchJob(started.sessionId)?.status, 'cancelled');
+
+  // Allow queued background microtask to settle cleanly on aborted signal
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(getBatchJob(started.sessionId)?.status, 'cancelled');
+});
+

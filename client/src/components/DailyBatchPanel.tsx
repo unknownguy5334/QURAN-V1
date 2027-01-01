@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
 import {
+  cancelBatchRenderJob,
   DEFAULT_ACCOUNT_PRESETS,
   DEFAULT_COOLDOWN_SETTINGS,
   disconnectTikTokServer,
@@ -62,6 +63,7 @@ const STATUS_LABELS: Record<BatchItemStatus, string> = {
   uploading: 'Sending to TikTok',
   in_inbox: 'In TikTok Inbox',
   ready: 'Ready',
+  cancelled: 'Cancelled',
   failed: 'Failed',
 };
 
@@ -89,6 +91,7 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
   const [slots, setSlots] = useState<PlannedSlot[]>([]);
   const [planning, setPlanning] = useState(false);
   const [activeJob, setActiveJob] = useState<BatchJob | null>(null);
+  const [cancellingBatch, setCancellingBatch] = useState(false);
   const [pushingSlotId, setPushingSlotId] = useState<string | null>(null);
   const [connectingAcct, setConnectingAcct] = useState<ManagedTikTokAccountId | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
@@ -193,13 +196,16 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
         }
 
         if (updated.status !== 'running') {
+          setCancellingBatch(false);
           onRefreshProjects();
           if (canWriteCloud && user) {
             void loadBatchSessions(user.uid, 20).then(setRecentSessions).catch(() => {});
           }
           setNotice({
             type: updated.status === 'completed' ? 'success' : updated.status === 'failed' ? 'error' : 'info',
-            text: `Batch finished: ${updated.completedVideos}/${updated.totalVideos} videos rendered${updated.uploadedVideos ? `, ${updated.uploadedVideos} sent to TikTok Inbox` : ''}.`,
+            text: updated.status === 'cancelled'
+              ? `Batch render cancelled (${updated.completedVideos}/${updated.totalVideos} videos completed before cancelling).`
+              : `Batch finished: ${updated.completedVideos}/${updated.totalVideos} videos rendered${updated.uploadedVideos ? `, ${updated.uploadedVideos} sent to TikTok Inbox` : ''}.`,
           });
           return;
         }
@@ -455,6 +461,29 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
       setNotice({ type: 'info', text: `Started generating ${job.totalVideos} Quran videos sequentially.${pushSummary}` });
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not start batch job.' });
+    }
+  }
+
+  async function handleCancelBatch() {
+    if (!activeJob || activeJob.status !== 'running' || cancellingBatch) return;
+    setCancellingBatch(true);
+    setNotice(null);
+    try {
+      const updated = await cancelBatchRenderJob(activeJob.sessionId);
+      setActiveJob(updated);
+      onRefreshProjects();
+      if (canWriteCloud && user) {
+        void saveBatchSession(user.uid, updated).catch(() => {});
+        void loadBatchSessions(user.uid, 20).then(setRecentSessions).catch(() => {});
+      }
+      setNotice({
+        type: 'info',
+        text: `Batch render cancelled (${updated.completedVideos}/${updated.totalVideos} videos completed before cancelling).`,
+      });
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not cancel batch render.' });
+    } finally {
+      setCancellingBatch(false);
     }
   }
 
@@ -723,7 +752,7 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
           </button>
           <button
             type="button"
-            className="create-button batch-generate-btn"
+            className="create-button batch-generate-btn whitespace-nowrap shrink-0"
             disabled={planning || activeJob?.status === 'running'}
             onClick={() => void handleStartBatch()}
           >
@@ -733,6 +762,16 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
                 ? 'Generate 4 Test Videos →'
                 : "Generate Today's 12 Videos →"}
           </button>
+          {activeJob?.status === 'running' && (
+            <button
+              type="button"
+              className="editor-ghost-btn danger batch-cancel-btn whitespace-nowrap shrink-0"
+              disabled={cancellingBatch}
+              onClick={() => void handleCancelBatch()}
+            >
+              {cancellingBatch ? 'Cancelling…' : 'Cancel Render'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -779,9 +818,31 @@ export function DailyBatchPanel({ onOpenProjectInEditor, onRefreshProjects }: Da
               Session {activeJob.dateKey} · {activeJob.completedVideos}/{activeJob.totalVideos} Rendered
               {activeJob.uploadedVideos > 0 ? ` · ${activeJob.uploadedVideos} in TikTok Inbox` : ''}
             </h3>
-            <span className={`status-pill ${activeJob.status === 'completed' ? 'complete' : activeJob.status === 'failed' ? 'error' : 'processing'}`}>
-              {activeJob.status.toUpperCase()}
-            </span>
+            <div className="batch-head-actions">
+              {activeJob.status === 'running' && (
+                <button
+                  type="button"
+                  className="editor-ghost-btn danger batch-cancel-btn whitespace-nowrap shrink-0"
+                  disabled={cancellingBatch}
+                  onClick={() => void handleCancelBatch()}
+                >
+                  {cancellingBatch ? 'Cancelling…' : 'Cancel Render'}
+                </button>
+              )}
+              <span
+                className={`status-pill ${
+                  activeJob.status === 'completed'
+                    ? 'complete'
+                    : activeJob.status === 'failed'
+                      ? 'error'
+                      : activeJob.status === 'cancelled'
+                        ? 'cancelled'
+                        : 'processing'
+                }`}
+              >
+                {activeJob.status.toUpperCase()}
+              </span>
+            </div>
           </div>
           <div className="progress-track" style={{ marginBottom: 14 }}>
             <span style={{ width: `${overallProgress}%` }} />

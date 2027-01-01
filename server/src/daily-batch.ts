@@ -2,13 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import path from 'node:path';
-import { PROJECT_DIR } from './config.js';
+import { PROJECT_DIR, getGeminiApiKey } from './config.js';
 import type { QuranAyahSegment, QuranIndex } from './quran.js';
 import {
   alignEnglishToArabicChunks,
   isUnsafeArabicSplitBoundary,
   QURAN_PHRASE_ALIGNMENT_VERSION,
   segmentAyahsIntoPhrases,
+  validateStoredProjectSegments,
   validateVersePhraseList,
 } from './quran-phrases.js';
 import {
@@ -20,8 +21,9 @@ import {
   type RenderSettings,
 } from './quran-render.js';
 import { computeSegmentTextLayout, estimateArabicWidthPx, getTikTokSafeFrame, toArabicIndicDigits } from './text-layout.js';
-import { alignAndCrossValidateWithMfa } from './alignment-cross-validator.js';
-import { detectSpeechIntervals } from './gemini.js';
+import { alignAndCrossValidateWithMfa, type CrossValidationReport } from './alignment-cross-validator.js';
+import { alignQuranPhraseTranslationsWithGemini, detectSpeechIntervals } from './gemini.js';
+import { validateRenderedProject } from './validation.js';
 import { run } from './utils.js';
 import { getCleanHafsReciterPool, type CleanReciter } from './reciters.js';
 import {
@@ -45,7 +47,8 @@ export type BatchItemStatus =
   | 'uploading'
   | 'in_inbox'
   | 'ready'
-  | 'failed';
+  | 'failed'
+  | 'cancelled';
 
 export interface BatchJobItem {
   slotId: string;
@@ -67,7 +70,7 @@ export interface BatchJobItem {
 export interface BatchJob {
   sessionId: string;
   dateKey: string;
-  status: 'planned' | 'running' | 'completed' | 'partial' | 'failed';
+  status: 'planned' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled';
   autoPushToTikTok: boolean;
   totalVideos: number;
   completedVideos: number;
@@ -243,9 +246,27 @@ export function getVisualPresetConfig(presetId: VisualPresetId): PresetConfig {
   }
 }
 
-async function downloadAudioFile(url: string, destPath: string, timeoutMs = 45_000): Promise<string> {
+function assertNotCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new Error('Batch render cancelled.');
+  }
+}
+
+function isJobCancelled(job: BatchJob, signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted || job.status === 'cancelled');
+}
+
+async function downloadAudioFile(
+  url: string,
+  destPath: string,
+  timeoutMs = 45_000,
+  signal?: AbortSignal,
+): Promise<string> {
+  assertNotCancelled(signal);
   assertAllowedAudioUrl(url);
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  signal?.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetch(url, { signal: controller.signal, redirect: 'follow' });
@@ -256,6 +277,7 @@ async function downloadAudioFile(url: string, destPath: string, timeoutMs = 45_0
       throw new Error(`Audio download failed (${resp.status}) from ${new URL(url).hostname}`);
     }
     const buf = Buffer.from(await resp.arrayBuffer());
+    assertNotCancelled(signal);
     if (buf.length < 1024) {
       throw new Error('Downloaded audio file is unexpectedly small or empty.');
     }
@@ -263,16 +285,18 @@ async function downloadAudioFile(url: string, destPath: string, timeoutMs = 45_0
     return destPath;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
-async function probeDurationSec(filePath: string): Promise<number> {
+async function probeDurationSec(filePath: string, signal?: AbortSignal): Promise<number> {
+  assertNotCancelled(signal);
   const { stdout } = await run('ffprobe', [
     '-v', 'error',
     '-show_entries', 'format=duration',
     '-of', 'default=noprint_wrappers=1:nokey=1',
     filePath,
-  ], { timeoutMs: 20_000 });
+  ], { timeoutMs: 20_000, signal });
   const dur = Number.parseFloat(stdout.trim());
   if (!Number.isFinite(dur) || dur <= 0) {
     throw new Error(`Could not determine audio duration for ${path.basename(filePath)}.`);
@@ -291,8 +315,109 @@ interface PreparedAudioAndSegments {
   wavPath: string;
   durationSec: number;
   rawSegments: QuranAyahSegment[];
+  speechIntervals: Array<{ start: number; end: number }>;
   tempFiles: string[];
   usedMfa: boolean;
+  alignmentProvider: string;
+  crossValidationReport?: CrossValidationReport;
+}
+
+export interface QuranComChapterTimestamp {
+  verse_key?: string;
+  timestamp_from?: number;
+  timestamp_to?: number;
+  segments?: number[][];
+}
+
+export function normalizeQuranComChapterWordTimings(
+  segments: number[][] | undefined,
+  tokenCount: number,
+  segStartSec: number,
+  segEndSec: number,
+  sliceStartSec: number,
+) {
+  if (!Array.isArray(segments) || tokenCount <= 0) return undefined;
+  const seenPos = new Set<number>();
+  const out: Array<{ versePos: number; start: number; end: number; confidence: number }> = [];
+  for (const s of segments) {
+    if (!Array.isArray(s) || s.length < 3) continue;
+    const rawPos = Number(s[0]);
+    const startMs = Number(s[1]);
+    const endMs = Number(s[2]);
+    if (!Number.isFinite(rawPos) || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs + 20) {
+      continue;
+    }
+    const versePos = Math.max(0, Math.min(tokenCount - 1, Math.round(rawPos) - 1));
+    if (seenPos.has(versePos)) continue;
+    seenPos.add(versePos);
+    const wStart = Math.max(segStartSec, (startMs / 1000) - sliceStartSec);
+    const wEnd = Math.min(segEndSec, Math.max(wStart + 0.04, (endMs / 1000) - sliceStartSec));
+    out.push({
+      versePos,
+      start: Number(wStart.toFixed(3)),
+      end: Number(wEnd.toFixed(3)),
+      confidence: 0.96,
+    });
+  }
+  out.sort((a, b) => a.versePos - b.versePos || a.start - b.start);
+  return out.length ? out : undefined;
+}
+
+export function buildQuranComTimestampedSlicePlan(args: {
+  timestamps: QuranComChapterTimestamp[];
+  surah: number;
+  ayahStart: number;
+  ayahEnd: number;
+  reciterName: string;
+}): {
+  wanted: QuranComChapterTimestamp[];
+  firstStartMs: number;
+  sliceStartSec: number;
+  sliceEndSec: number;
+} {
+  const { timestamps, surah, ayahStart, ayahEnd, reciterName } = args;
+  const wanted: QuranComChapterTimestamp[] = [];
+  for (let a = ayahStart; a <= ayahEnd; a++) {
+    const key = `${surah}:${a}`;
+    const hit = timestamps.find((t) => t.verse_key === key);
+    if (
+      !hit ||
+      typeof hit.timestamp_from !== 'number' ||
+      typeof hit.timestamp_to !== 'number' ||
+      !Number.isFinite(hit.timestamp_from) ||
+      !Number.isFinite(hit.timestamp_to) ||
+      hit.timestamp_to <= hit.timestamp_from + 150
+    ) {
+      throw new Error(`Invalid or missing chapter timestamp for ${key} (${reciterName}).`);
+    }
+    if (wanted.length > 0 && hit.timestamp_from < wanted[wanted.length - 1].timestamp_from! - 500) {
+      throw new Error(`Non-monotonic chapter timestamps on ${reciterName} near ${key}.`);
+    }
+    wanted.push(hit);
+  }
+
+  const segmentedCount = wanted.filter(
+    (t) => Array.isArray(t.segments) && t.segments.some((s) => Array.isArray(s) && s.length >= 3 && s[2] > s[1] + 20),
+  ).length;
+  const minRequiredSegmented = wanted.length <= 2 ? wanted.length : Math.ceil(wanted.length * 0.8);
+  if (segmentedCount < minRequiredSegmented) {
+    throw new Error(
+      `Reciter ${reciterName} lacks verified word-level timestamps on Surah ${surah}:${ayahStart}-${ayahEnd} (${segmentedCount}/${wanted.length} ayahs).`,
+    );
+  }
+
+  let firstStartMs = wanted[0].timestamp_from!;
+  // Chapter recitations often bundle leading Bismillah inside Ayah 1's timestamp_from (e.g. 0..2860ms before word 1).
+  if (ayahStart === 1 && surah !== 1 && surah !== 9 && Array.isArray(wanted[0].segments)) {
+    const firstValidWord = wanted[0].segments.find((s) => Array.isArray(s) && s.length >= 3 && s[2] > s[1] + 20);
+    if (firstValidWord && Number.isFinite(firstValidWord[1]) && firstValidWord[1] - firstStartMs >= 600) {
+      firstStartMs = firstValidWord[1];
+    }
+  }
+
+  const sliceStartSec = Math.max(0, (firstStartMs / 1000) - 0.15);
+  const sliceEndSec = (wanted[wanted.length - 1].timestamp_to! / 1000) + 0.25;
+  return { wanted, firstStartMs, sliceStartSec, sliceEndSec };
 }
 
 async function prepareFromQuranComTimestamped(args: {
@@ -300,20 +425,17 @@ async function prepareFromQuranComTimestamped(args: {
   passage: PassageCandidate;
   quranIndex: QuranIndex;
   tempDir: string;
+  signal?: AbortSignal;
 }): Promise<PreparedAudioAndSegments> {
-  const { reciter, passage, quranIndex, tempDir } = args;
+  const { reciter, passage, quranIndex, tempDir, signal } = args;
+  assertNotCancelled(signal);
   const apiUrl = `https://api.quran.com/api/v4/chapter_recitations/${reciter.sourceId}/${passage.surah}?segments=true`;
-  const resp = await fetch(apiUrl, { headers: { Accept: 'application/json' } });
+  const resp = await fetch(apiUrl, { headers: { Accept: 'application/json' }, signal });
   if (!resp.ok) throw new Error(`Quran.com chapter recitation returned HTTP ${resp.status}.`);
   const json = (await resp.json()) as {
     audio_file?: {
       audio_url?: string;
-      timestamps?: Array<{
-        verse_key?: string;
-        timestamp_from?: number;
-        timestamp_to?: number;
-        segments?: number[][];
-      }>;
+      timestamps?: QuranComChapterTimestamp[];
     };
   };
   const audioUrl = json.audio_file?.audio_url;
@@ -322,18 +444,14 @@ async function prepareFromQuranComTimestamped(args: {
     throw new Error(`Missing built-in timestamps for reciter ${reciter.name} surah ${passage.surah}.`);
   }
 
-  const wanted: typeof timestamps = [];
-  for (let a = passage.ayahStart; a <= passage.ayahEnd; a++) {
-    const key = `${passage.surah}:${a}`;
-    const hit = timestamps.find((t) => t.verse_key === key);
-    if (!hit || typeof hit.timestamp_from !== 'number' || typeof hit.timestamp_to !== 'number') {
-      throw new Error(`Timestamp missing for ${key}.`);
-    }
-    wanted.push(hit);
-  }
+  const { wanted, firstStartMs, sliceStartSec, sliceEndSec } = buildQuranComTimestampedSlicePlan({
+    timestamps,
+    surah: passage.surah,
+    ayahStart: passage.ayahStart,
+    ayahEnd: passage.ayahEnd,
+    reciterName: reciter.name,
+  });
 
-  const sliceStartSec = Math.max(0, (wanted[0].timestamp_from! / 1000) - 0.15);
-  const sliceEndSec = (wanted[wanted.length - 1].timestamp_to! / 1000) + 0.25;
   const durationSec = sliceEndSec - sliceStartSec;
   if (durationSec < 10 || durationSec > 360) {
     throw new Error(`Passage duration out of bounds (${durationSec.toFixed(1)}s; allowed 10–360s).`);
@@ -344,7 +462,8 @@ async function prepareFromQuranComTimestamped(args: {
   const wavPath = path.join(tempDir, 'recitation.wav');
   tempFiles.push(fullMp3, wavPath);
 
-  await downloadAudioFile(audioUrl, fullMp3);
+  await downloadAudioFile(audioUrl, fullMp3, 45_000, signal);
+  assertNotCancelled(signal);
   // Decode from start and trim via audio filter (not MP3 input -ss) for sample-accurate cuts on VBR MP3s.
   await run('ffmpeg', [
     '-y',
@@ -354,24 +473,22 @@ async function prepareFromQuranComTimestamped(args: {
     '-ar', '16000',
     '-c:a', 'pcm_s16le',
     wavPath,
-  ], { timeoutMs: 60_000 });
+  ], { timeoutMs: 60_000, signal });
 
-  const actualDuration = await probeDurationSec(wavPath);
+  const actualDuration = await probeDurationSec(wavPath, signal);
   let rawSegments: QuranAyahSegment[] = wanted.map((t, idx) => {
     const ayahNum = passage.ayahStart + idx;
     const verse = quranIndex.byRef.get(`${passage.surah}:${ayahNum}`)!;
-    const start = Math.max(0, (t.timestamp_from! / 1000) - sliceStartSec);
+    const effectiveFromMs = idx === 0 ? firstStartMs : t.timestamp_from!;
+    const start = Math.max(0, (effectiveFromMs / 1000) - sliceStartSec);
     const end = Math.min(actualDuration, Math.max(start + 0.3, (t.timestamp_to! / 1000) - sliceStartSec));
-    const wordTimings = Array.isArray(t.segments)
-      ? t.segments
-        .filter((s) => Array.isArray(s) && s.length >= 3 && s[2] > s[1])
-        .map((s) => ({
-          versePos: Math.max(0, Math.min(verse.tokens.length - 1, s[0] - 1)),
-          start: Math.max(start, (s[1] / 1000) - sliceStartSec),
-          end: Math.min(end, Math.max((s[1] / 1000) - sliceStartSec + 0.04, (s[2] / 1000) - sliceStartSec)),
-          confidence: 0.96,
-        }))
-      : undefined;
+    const wordTimings = normalizeQuranComChapterWordTimings(
+      t.segments,
+      verse.tokens.length,
+      start,
+      end,
+      sliceStartSec,
+    );
 
     return {
       id: `seg-${passage.surah}-${ayahNum}`,
@@ -385,31 +502,45 @@ async function prepareFromQuranComTimestamped(args: {
       source: 'transcript-alignment',
       isAyahEnd: true,
       alignmentProvider: 'quran-com-seed',
-      wordTimings: wordTimings?.length ? wordTimings : undefined,
+      wordTimings,
     };
   });
 
-  // Always run acoustic cross-validation: uses MFA Quran Hafs when installed,
-  // or its built-in 16 kHz PCM local phonetic Viterbi forced aligner otherwise.
+  // Always run acoustic speech detection + MFA/local Viterbi cross-validation, matching main Link pipeline.
+  const speechIntervals = await detectSpeechIntervals(wavPath, actualDuration);
   let usedMfa = false;
+  let alignmentProvider = 'quran-com-seed';
+  let crossValidationReport: CrossValidationReport | undefined;
   try {
-    const speechIntervals = await detectSpeechIntervals(wavPath, actualDuration);
     const mfa = await alignAndCrossValidateWithMfa({
       segments: rawSegments,
       quranIndex,
       wavPath,
       durationSec: actualDuration,
       speechIntervals,
+      signal,
     });
+    crossValidationReport = mfa.report;
+    alignmentProvider = mfa.report.provider;
     if (mfa.segments.length) {
       rawSegments = mfa.segments;
       usedMfa = mfa.report.provider === 'tajweedformer-v4+mfa-quran-hafs';
     }
-  } catch {
-    // Keep seed window boundaries only if acoustic alignment rejects a clip transiently
+  } catch (err) {
+    assertNotCancelled(signal);
+    console.warn(`[DailyBatch] Acoustic cross-validation fallback on ${reciter.name} (${passage.passageKey}):`, err instanceof Error ? err.message : err);
   }
 
-  return { wavPath, durationSec: actualDuration, rawSegments, tempFiles, usedMfa };
+  return {
+    wavPath,
+    durationSec: actualDuration,
+    rawSegments,
+    speechIntervals,
+    tempFiles,
+    usedMfa,
+    alignmentProvider,
+    crossValidationReport,
+  };
 }
 
 async function prepareFromQuranComAyah(args: {
@@ -417,15 +548,18 @@ async function prepareFromQuranComAyah(args: {
   passage: PassageCandidate;
   quranIndex: QuranIndex;
   tempDir: string;
+  signal?: AbortSignal;
 }): Promise<PreparedAudioAndSegments> {
-  const { reciter, passage, quranIndex, tempDir } = args;
+  const { reciter, passage, quranIndex, tempDir, signal } = args;
+  assertNotCancelled(signal);
   const tempFiles: string[] = [];
   const ayahWavs: string[] = [];
   const ayahDurations: number[] = [];
 
   for (let a = passage.ayahStart; a <= passage.ayahEnd; a++) {
+    assertNotCancelled(signal);
     const apiUrl = `https://api.quran.com/api/v4/recitations/${reciter.sourceId}/by_ayah/${passage.surah}:${a}`;
-    const resp = await fetch(apiUrl, { headers: { Accept: 'application/json' } });
+    const resp = await fetch(apiUrl, { headers: { Accept: 'application/json' }, signal });
     if (!resp.ok) throw new Error(`Quran.com ayah endpoint returned HTTP ${resp.status} for ${passage.surah}:${a}.`);
     const json = (await resp.json()) as { audio_files?: Array<{ url?: string }> };
     const rawUrl = json.audio_files?.[0]?.url;
@@ -434,7 +568,8 @@ async function prepareFromQuranComAyah(args: {
     const destMp3 = path.join(tempDir, `ayah-${passage.surah}-${a}.mp3`);
     const destWav = path.join(tempDir, `ayah-${passage.surah}-${a}.wav`);
     tempFiles.push(destMp3, destWav);
-    await downloadAudioFile(fullUrl, destMp3);
+    await downloadAudioFile(fullUrl, destMp3, 45_000, signal);
+    assertNotCancelled(signal);
     // Decode each MP3 to 16 kHz mono PCM WAV before probing & concatenating so encoder padding never drifts.
     await run('ffmpeg', [
       '-y',
@@ -444,8 +579,8 @@ async function prepareFromQuranComAyah(args: {
       '-ar', '16000',
       '-c:a', 'pcm_s16le',
       destWav,
-    ], { timeoutMs: 45_000 });
-    const dur = await probeDurationSec(destWav);
+    ], { timeoutMs: 45_000, signal });
+    const dur = await probeDurationSec(destWav, signal);
     ayahWavs.push(destWav);
     ayahDurations.push(dur);
   }
@@ -456,6 +591,7 @@ async function prepareFromQuranComAyah(args: {
   const lines = ayahWavs.map((f) => `file '${f.replace(/'/g, "'\\''")}'`);
   await fs.writeFile(concatPath, lines.join('\n') + '\n', 'utf8');
 
+  assertNotCancelled(signal);
   await run('ffmpeg', [
     '-y',
     '-f', 'concat',
@@ -465,9 +601,9 @@ async function prepareFromQuranComAyah(args: {
     '-ar', '16000',
     '-ac', '1',
     wavPath,
-  ], { timeoutMs: 60_000 });
+  ], { timeoutMs: 60_000, signal });
 
-  const actualDuration = await probeDurationSec(wavPath);
+  const actualDuration = await probeDurationSec(wavPath, signal);
   let cursor = 0;
   let rawSegments: QuranAyahSegment[] = ayahDurations.map((dur, idx) => {
     const ayahNum = passage.ayahStart + idx;
@@ -490,25 +626,40 @@ async function prepareFromQuranComAyah(args: {
     };
   });
 
+  const speechIntervals = await detectSpeechIntervals(wavPath, actualDuration);
   let usedMfa = false;
+  let alignmentProvider = 'quran-com-ayah';
+  let crossValidationReport: CrossValidationReport | undefined;
   try {
-    const speechIntervals = await detectSpeechIntervals(wavPath, actualDuration);
     const mfa = await alignAndCrossValidateWithMfa({
       segments: rawSegments,
       quranIndex,
       wavPath,
       durationSec: actualDuration,
       speechIntervals,
+      signal,
     });
+    crossValidationReport = mfa.report;
+    alignmentProvider = mfa.report.provider;
     if (mfa.segments.length) {
       rawSegments = mfa.segments;
       usedMfa = mfa.report.provider === 'tajweedformer-v4+mfa-quran-hafs';
     }
-  } catch {
-    // Keep exact per-ayah PCM boundaries from individual ayah files if alignment fails transiently
+  } catch (err) {
+    assertNotCancelled(signal);
+    console.warn(`[DailyBatch] Acoustic cross-validation fallback on ${reciter.name} (${passage.passageKey}):`, err instanceof Error ? err.message : err);
   }
 
-  return { wavPath, durationSec: actualDuration, rawSegments, tempFiles, usedMfa };
+  return {
+    wavPath,
+    durationSec: actualDuration,
+    rawSegments,
+    speechIntervals,
+    tempFiles,
+    usedMfa,
+    alignmentProvider,
+    crossValidationReport,
+  };
 }
 
 async function prepareFromQuranicAudio(args: {
@@ -516,8 +667,10 @@ async function prepareFromQuranicAudio(args: {
   passage: PassageCandidate;
   quranIndex: QuranIndex;
   tempDir: string;
+  signal?: AbortSignal;
 }): Promise<PreparedAudioAndSegments> {
-  const { reciter, passage, quranIndex, tempDir } = args;
+  const { reciter, passage, quranIndex, tempDir, signal } = args;
+  assertNotCancelled(signal);
   if (!passage.isFullSurah || !reciter.relativePath) {
     throw new Error('MP3-only QuranicAudio reciters require full short surahs.');
   }
@@ -528,7 +681,8 @@ async function prepareFromQuranicAudio(args: {
   const wavPath = path.join(tempDir, 'recitation.wav');
   const tempFiles = [fullMp3, wavPath];
 
-  await downloadAudioFile(mp3Url, fullMp3);
+  await downloadAudioFile(mp3Url, fullMp3, 45_000, signal);
+  assertNotCancelled(signal);
   await run('ffmpeg', [
     '-y',
     '-i', fullMp3,
@@ -536,9 +690,9 @@ async function prepareFromQuranicAudio(args: {
     '-ar', '16000',
     '-c:a', 'pcm_s16le',
     wavPath,
-  ], { timeoutMs: 60_000 });
+  ], { timeoutMs: 60_000, signal });
 
-  const actualDuration = await probeDurationSec(wavPath);
+  const actualDuration = await probeDurationSec(wavPath, signal);
   const ayahTokens: Array<{ ayah: number; words: number }> = [];
   let totalWords = 0;
   for (let a = passage.ayahStart; a <= passage.ayahEnd; a++) {
@@ -611,6 +765,8 @@ async function prepareFromQuranicAudio(args: {
   }
 
   let usedMfa = false;
+  let alignmentProvider = rawSegments[0]?.alignmentProvider || 'quranicaudio';
+  let crossValidationReport: CrossValidationReport | undefined;
   try {
     const mfa = await alignAndCrossValidateWithMfa({
       segments: rawSegments,
@@ -618,23 +774,38 @@ async function prepareFromQuranicAudio(args: {
       wavPath,
       durationSec: actualDuration,
       speechIntervals: activeIntervals,
+      signal,
     });
+    crossValidationReport = mfa.report;
+    alignmentProvider = mfa.report.provider;
     if (mfa.segments.length) {
       rawSegments = mfa.segments;
       usedMfa = mfa.report.provider === 'tajweedformer-v4+mfa-quran-hafs';
     }
-  } catch {
-    // Keep speech-interval / proportional boundaries only if alignment rejects clip transiently
+  } catch (err) {
+    assertNotCancelled(signal);
+    console.warn(`[DailyBatch] Acoustic cross-validation fallback on ${reciter.name} (${passage.passageKey}):`, err instanceof Error ? err.message : err);
   }
 
-  return { wavPath, durationSec: actualDuration, rawSegments, tempFiles, usedMfa };
+  return {
+    wavPath,
+    durationSec: actualDuration,
+    rawSegments,
+    speechIntervals: activeIntervals,
+    tempFiles,
+    usedMfa,
+    alignmentProvider,
+    crossValidationReport,
+  };
 }
 
 const globalBatchStore = globalThis as typeof globalThis & {
   __dailyBatchJobs?: Map<string, BatchJob>;
+  __dailyBatchControllers?: Map<string, AbortController>;
 };
 
 const batchJobs = (globalBatchStore.__dailyBatchJobs ??= new Map());
+const batchControllers = (globalBatchStore.__dailyBatchControllers ??= new Map());
 
 export function listBatchJobs(): BatchJob[] {
   return Array.from(batchJobs.values())
@@ -644,6 +815,39 @@ export function listBatchJobs(): BatchJob[] {
 
 export function getBatchJob(sessionId: string): BatchJob | null {
   return batchJobs.get(sessionId) || null;
+}
+
+export function cancelDailyBatchJob(sessionId: string): BatchJob | null {
+  const job = batchJobs.get(sessionId);
+  if (!job) return null;
+  if (job.status === 'completed') {
+    throw new Error('Completed batch jobs cannot be cancelled.');
+  }
+  if (job.status === 'cancelled' || job.status === 'partial' || job.status === 'failed') {
+    return job;
+  }
+
+  const nowIso = new Date().toISOString();
+  job.status = 'cancelled';
+  job.updatedAt = nowIso;
+  for (const item of job.items) {
+    if (
+      item.status === 'queued' ||
+      item.status === 'fetching_audio' ||
+      item.status === 'aligning' ||
+      item.status === 'rendering' ||
+      item.status === 'uploading'
+    ) {
+      item.status = 'cancelled';
+      item.progress = 0;
+      item.error = 'Cancelled by user.';
+      item.updatedAt = nowIso;
+    }
+  }
+
+  const controller = batchControllers.get(sessionId);
+  controller?.abort();
+  return job;
 }
 
 export function startDailyBatchJob(args: {
@@ -684,11 +888,14 @@ export function startDailyBatchJob(args: {
     updatedAt: nowIso,
   };
 
+  const controller = new AbortController();
   batchJobs.set(sessionId, job);
+  batchControllers.set(sessionId, controller);
 
   // Fire sequential background execution so Cloud Run never times out or OOMs
   void processBatchJobSequentially({
     job,
+    signal: controller.signal,
     quranIndex: args.quranIndex,
     sealedTokens: { ...args.sealedTokens },
     history: args.history || [],
@@ -701,255 +908,352 @@ export function startDailyBatchJob(args: {
 
 async function processBatchJobSequentially(args: {
   job: BatchJob;
+  signal: AbortSignal;
   quranIndex: QuranIndex;
   sealedTokens: Record<string, string>;
   history: UsageHistoryItem[];
   settings: CooldownSettings;
   onProjectCreated?: (projectRecord: Record<string, unknown>) => void;
 }) {
-  const { job, quranIndex, sealedTokens, history, settings } = args;
-  const poolData = await getCleanHafsReciterPool().catch(() => ({ reciters: [] as CleanReciter[] }));
-  const allPassages = buildPassagePool(quranIndex);
+  const { job, signal, quranIndex, sealedTokens, history, settings } = args;
+  try {
+    if (isJobCancelled(job, signal)) {
+      job.status = 'cancelled';
+      job.updatedAt = new Date().toISOString();
+      return;
+    }
+    const poolData = await getCleanHafsReciterPool().catch(() => ({ reciters: [] as CleanReciter[] }));
+    const allPassages = buildPassagePool(quranIndex);
 
-  for (let i = 0; i < job.items.length; i++) {
-    const item = job.items[i];
-    const maxAttempts = 5;
-    let succeeded = false;
-    let lastError = '';
+    for (let i = 0; i < job.items.length; i++) {
+      if (isJobCancelled(job, signal)) break;
+      const item = job.items[i];
+      const maxAttempts = 5;
+      let succeeded = false;
+      let wasCancelled = false;
+      let lastError = '';
 
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      item.attempts = attempt;
-      item.error = undefined;
-      item.status = 'fetching_audio';
-      item.progress = 15;
-      item.updatedAt = new Date().toISOString();
-      job.updatedAt = item.updatedAt;
-
-      const projectId = crypto.randomBytes(12).toString('hex'); // 24-hex id
-      const projDir = path.join(PROJECT_DIR, projectId);
-      const tempDir = path.join(projDir, 'batch-tmp');
-      let tempFilesToClean: string[] = [];
-
-      try {
-        await fs.mkdir(tempDir, { recursive: true });
-        const presetCfg = getVisualPresetConfig(item.visualPreset);
-        const renderDims = computeRenderDimensions(1080, 1920, presetCfg.backgroundMode);
-
-        let prepared: PreparedAudioAndSegments;
-        if (item.reciter.source === 'quran-com-timestamped') {
-          prepared = await prepareFromQuranComTimestamped({
-            reciter: item.reciter,
-            passage: item.passage,
-            quranIndex,
-            tempDir,
-          });
-        } else if (item.reciter.source === 'quran-com-ayah') {
-          prepared = await prepareFromQuranComAyah({
-            reciter: item.reciter,
-            passage: item.passage,
-            quranIndex,
-            tempDir,
-          });
-        } else {
-          prepared = await prepareFromQuranicAudio({
-            reciter: item.reciter,
-            passage: item.passage,
-            quranIndex,
-            tempDir,
-          });
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (isJobCancelled(job, signal)) {
+          wasCancelled = true;
+          break;
         }
-        tempFilesToClean = prepared.tempFiles;
-
-        item.status = 'aligning';
-        item.progress = 45;
+        item.attempts = attempt;
+        item.error = undefined;
+        item.status = 'fetching_audio';
+        item.progress = 15;
         item.updatedAt = new Date().toISOString();
+        job.updatedAt = item.updatedAt;
 
-        const lockedProbe = computeSegmentTextLayout({
-          width: renderDims.width,
-          height: renderDims.height,
-          settings: { ...presetCfg.renderSettings, lockFontSize: true },
-          segment: { ayah: 1, arabic: 'بِسْمِ', english: 'In', isAyahEnd: false },
-        });
-        const initialPhrases = await segmentAyahsIntoPhrases(prepared.rawSegments, quranIndex, {
-          renderWidth: renderDims.width,
-          renderHeight: renderDims.height,
-          arabicFontSizePx: lockedProbe.arSize,
-        });
-        const phrases = enforceFixedFontPhraseSplits(
-          initialPhrases,
-          renderDims.width,
-          renderDims.height,
-          presetCfg.renderSettings,
-        );
+        const projectId = crypto.randomBytes(12).toString('hex'); // 24-hex id
+        const projDir = path.join(PROJECT_DIR, projectId);
+        const tempDir = path.join(projDir, 'batch-tmp');
+        let tempFilesToClean: string[] = [];
 
-        item.status = 'rendering';
-        item.progress = 68;
-        item.updatedAt = new Date().toISOString();
+        try {
+          await fs.mkdir(tempDir, { recursive: true });
+          const presetCfg = getVisualPresetConfig(item.visualPreset);
+          const renderDims = computeRenderDimensions(1080, 1920, presetCfg.backgroundMode);
 
-        const outputVideo = path.join(projDir, 'Quran-Video.mp4');
-        await renderQuranVideo({
-          sourceVideo: prepared.wavPath,
-          outputVideo,
-          duration: prepared.durationSec,
-          width: renderDims.width,
-          height: renderDims.height,
-          backgroundMode: presetCfg.backgroundMode,
-          segments: phrases,
-          renderSettings: presetCfg.renderSettings,
-          writeSyncAudit: false,
-        });
-
-        if (!fsSync.existsSync(outputVideo)) {
-          throw new Error('Rendered Quran-Video.mp4 was not created.');
-        }
-
-        const nowIso = new Date().toISOString();
-        const projectRecord = {
-          id: projectId,
-          name: `Surah ${item.passage.surah}:${item.passage.ayahStart}-${item.passage.ayahEnd} · ${item.reciter.name}`,
-          status: 'complete',
-          stage: 'Ready',
-          progress: 100,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          sourceName: `${item.reciter.name} (${item.passage.passageKey})`,
-          backgroundMode: presetCfg.backgroundMode,
-          renderSettings: presetCfg.renderSettings,
-          sourceWidth: renderDims.width,
-          sourceHeight: renderDims.height,
-          outputWidth: renderDims.width,
-          outputHeight: renderDims.height,
-          duration: prepared.durationSec,
-          recognitionProvider: prepared.usedMfa ? `${item.reciter.source}+mfa` : item.reciter.source,
-          recognizedAyahs: phrases,
-          phraseAlignmentVersion: QURAN_PHRASE_ALIGNMENT_VERSION,
-          phraseAlignmentWidth: renderDims.width,
-          outputUrl: `/files/${projectId}/Quran-Video.mp4`,
-          logs: [`Rendered via Daily Batch for ${item.accountId} (${presetCfg.label}).`],
-        };
-        await fs.writeFile(path.join(projDir, 'project.json'), JSON.stringify(projectRecord, null, 2), 'utf8');
-        args.onProjectCreated?.(projectRecord);
-
-        item.projectId = projectId;
-        item.outputUrl = `/files/${projectId}/Quran-Video.mp4`;
-        item.durationSec = Math.round(prepared.durationSec);
-        item.progress = 90;
-        item.updatedAt = new Date().toISOString();
-
-        // Record history entry immediately after successful render
-        job.newHistoryEntries.push({
-          accountId: item.accountId,
-          sessionId: job.sessionId,
-          dateKey: job.dateKey,
-          passageKey: item.passage.passageKey,
-          surah: item.passage.surah,
-          ayahStart: item.passage.ayahStart,
-          ayahEnd: item.passage.ayahEnd,
-          reciterId: item.reciter.id,
-          reciterName: item.reciter.name,
-          usedAt: Date.now(),
-        });
-        job.completedVideos += 1;
-
-        // Optional auto-push video only to TikTok Drafts/Inbox
-        const sealed = sealedTokens[item.accountId];
-        if (job.autoPushToTikTok) {
-          if (!sealed) {
-            item.status = 'ready';
-            item.progress = 100;
-            item.error = `TikTok account ${item.accountId} has no saved connection token. Disconnect and reconnect it in Daily Batch.`;
+          let prepared: PreparedAudioAndSegments;
+          if (item.reciter.source === 'quran-com-timestamped') {
+            prepared = await prepareFromQuranComTimestamped({
+              reciter: item.reciter,
+              passage: item.passage,
+              quranIndex,
+              tempDir,
+              signal,
+            });
+          } else if (item.reciter.source === 'quran-com-ayah') {
+            prepared = await prepareFromQuranComAyah({
+              reciter: item.reciter,
+              passage: item.passage,
+              quranIndex,
+              tempDir,
+              signal,
+            });
           } else {
-            item.status = 'uploading';
-            item.progress = 95;
-            item.updatedAt = new Date().toISOString();
-            try {
-              const safeMp4 = resolveSafeProjectMp4Path(projectId);
-              const uploadResult = await uploadVideoToTikTokInbox({
-                accountId: item.accountId,
-                sealedToken: sealed,
-                mp4Path: safeMp4,
-              });
-              item.publishId = uploadResult.publishId;
-              item.status = 'in_inbox';
-              item.progress = 100;
-              job.uploadedVideos += 1;
-              if (uploadResult.rotatedSealedToken) {
-                sealedTokens[item.accountId] = uploadResult.rotatedSealedToken;
-                job.rotatedTokens.push({
-                  accountId: item.accountId,
-                  sealedToken: uploadResult.rotatedSealedToken,
-                });
-              }
-            } catch (uploadErr) {
+            prepared = await prepareFromQuranicAudio({
+              reciter: item.reciter,
+              passage: item.passage,
+              quranIndex,
+              tempDir,
+              signal,
+            });
+          }
+          tempFilesToClean = prepared.tempFiles;
+          assertNotCancelled(signal);
+
+          item.status = 'aligning';
+          item.progress = 45;
+          item.updatedAt = new Date().toISOString();
+
+          if (prepared.crossValidationReport) {
+            await fs.writeFile(
+              path.join(projDir, 'mfa-cross-validation.json'),
+              JSON.stringify(prepared.crossValidationReport, null, 2),
+              'utf8',
+            ).catch(() => {});
+          }
+
+          const lockedProbe = computeSegmentTextLayout({
+            width: renderDims.width,
+            height: renderDims.height,
+            settings: { ...presetCfg.renderSettings, lockFontSize: true },
+            segment: { ayah: 1, arabic: 'بِسْمِ', english: 'In', isAyahEnd: false },
+          });
+          const initialPhrases = await segmentAyahsIntoPhrases(prepared.rawSegments, quranIndex, {
+            speechIntervals: prepared.speechIntervals,
+            translationAligner: getGeminiApiKey() ? alignQuranPhraseTranslationsWithGemini : undefined,
+            renderWidth: renderDims.width,
+            renderHeight: renderDims.height,
+            arabicFontSizePx: lockedProbe.arSize,
+          });
+          assertNotCancelled(signal);
+          const phrases = enforceFixedFontPhraseSplits(
+            initialPhrases,
+            renderDims.width,
+            renderDims.height,
+            presetCfg.renderSettings,
+          );
+
+          const phraseIntegrity = validateStoredProjectSegments(phrases, quranIndex);
+          if (!phraseIntegrity.ok) {
+            throw new Error(`Quran caption integrity validation failed: ${phraseIntegrity.reason || 'unknown integrity error'}`);
+          }
+          await fs.writeFile(path.join(projDir, 'recognized-ayahs.json'), JSON.stringify(phrases, null, 2), 'utf8').catch(() => {});
+
+          assertNotCancelled(signal);
+          item.status = 'rendering';
+          item.progress = 68;
+          item.updatedAt = new Date().toISOString();
+
+          const outputVideo = path.join(projDir, 'Quran-Video.mp4');
+          const rendered = await renderQuranVideo({
+            sourceVideo: prepared.wavPath,
+            outputVideo,
+            duration: prepared.durationSec,
+            width: renderDims.width,
+            height: renderDims.height,
+            backgroundMode: presetCfg.backgroundMode,
+            segments: phrases,
+            renderSettings: presetCfg.renderSettings,
+            writeSyncAudit: true,
+            signal,
+          });
+          assertNotCancelled(signal);
+
+          if (!fsSync.existsSync(outputVideo)) {
+            throw new Error('Rendered Quran-Video.mp4 was not created.');
+          }
+
+          const validationReport = await validateRenderedProject({
+            segments: phrases,
+            index: quranIndex,
+            duration: prepared.durationSec,
+            renderSettings: rendered.settings,
+            renderWidth: rendered.width,
+            renderHeight: rendered.height,
+            layoutReportPath: path.join(projDir, 'layout-report.json'),
+            speechIntervals: prepared.speechIntervals,
+            outputVideoPath: outputVideo,
+          });
+          assertNotCancelled(signal);
+          await fs.writeFile(path.join(projDir, 'validation-report.json'), JSON.stringify(validationReport, null, 2), 'utf8').catch(() => {});
+          if (!validationReport.passed) {
+            throw new Error(`Rendered video failed quality & sync verification: ${validationReport.issues.join(' | ')}`);
+          }
+
+          const nowIso = new Date().toISOString();
+          const projectRecord = {
+            id: projectId,
+            name: `Surah ${item.passage.surah}:${item.passage.ayahStart}-${item.passage.ayahEnd} · ${item.reciter.name}`,
+            status: 'complete',
+            stage: 'Ready',
+            progress: 100,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            sourceName: `${item.reciter.name} (${item.passage.passageKey})`,
+            backgroundMode: presetCfg.backgroundMode,
+            renderSettings: presetCfg.renderSettings,
+            sourceWidth: rendered.width,
+            sourceHeight: rendered.height,
+            outputWidth: rendered.width,
+            outputHeight: rendered.height,
+            duration: prepared.durationSec,
+            recognitionProvider: `${item.reciter.source}+${prepared.alignmentProvider}`,
+            alignmentSummary: prepared.crossValidationReport
+              ? {
+                  mfaProvider: prepared.crossValidationReport.provider,
+                  matchedAyahsCount: prepared.rawSegments.length,
+                  alignedWordsCount: prepared.crossValidationReport.alignedWordsCount,
+                  flaggedWordsCount: prepared.crossValidationReport.flaggedWordsCount,
+                  avgLikelihoodPerFrame: prepared.crossValidationReport.avgLikelihoodPerFrame,
+                  maxBoundaryDeltaMs: prepared.crossValidationReport.maxBoundaryDeltaMs,
+                }
+              : undefined,
+            recognizedAyahs: phrases,
+            phraseAlignmentVersion: QURAN_PHRASE_ALIGNMENT_VERSION,
+            phraseAlignmentWidth: rendered.width,
+            outputUrl: `/files/${projectId}/Quran-Video.mp4`,
+            logs: [`Rendered via Daily Batch for ${item.accountId} (${presetCfg.label}; ${prepared.alignmentProvider}${getGeminiApiKey() ? '+gemini-align' : ''}).`],
+          };
+          await fs.writeFile(path.join(projDir, 'project.json'), JSON.stringify(projectRecord, null, 2), 'utf8');
+          args.onProjectCreated?.(projectRecord);
+
+          item.projectId = projectId;
+          item.outputUrl = `/files/${projectId}/Quran-Video.mp4`;
+          item.durationSec = Math.round(prepared.durationSec);
+          item.progress = 90;
+          item.updatedAt = new Date().toISOString();
+
+          // Record history entry immediately after successful render
+          job.newHistoryEntries.push({
+            accountId: item.accountId,
+            sessionId: job.sessionId,
+            dateKey: job.dateKey,
+            passageKey: item.passage.passageKey,
+            surah: item.passage.surah,
+            ayahStart: item.passage.ayahStart,
+            ayahEnd: item.passage.ayahEnd,
+            reciterId: item.reciter.id,
+            reciterName: item.reciter.name,
+            usedAt: Date.now(),
+          });
+          job.completedVideos += 1;
+
+          // Optional auto-push video only to TikTok Drafts/Inbox
+          const sealed = sealedTokens[item.accountId];
+          if (job.autoPushToTikTok && !signal.aborted) {
+            if (!sealed) {
               item.status = 'ready';
               item.progress = 100;
-              item.error = uploadErr instanceof Error ? uploadErr.message : 'TikTok upload failed.';
+              item.error = `TikTok account ${item.accountId} has no saved connection token. Disconnect and reconnect it in Daily Batch.`;
+            } else {
+              item.status = 'uploading';
+              item.progress = 95;
+              item.updatedAt = new Date().toISOString();
+              try {
+                const safeMp4 = resolveSafeProjectMp4Path(projectId);
+                const uploadResult = await uploadVideoToTikTokInbox({
+                  accountId: item.accountId,
+                  sealedToken: sealed,
+                  mp4Path: safeMp4,
+                });
+                item.publishId = uploadResult.publishId;
+                item.status = 'in_inbox';
+                item.progress = 100;
+                job.uploadedVideos += 1;
+                if (uploadResult.rotatedSealedToken) {
+                  sealedTokens[item.accountId] = uploadResult.rotatedSealedToken;
+                  job.rotatedTokens.push({
+                    accountId: item.accountId,
+                    sealedToken: uploadResult.rotatedSealedToken,
+                  });
+                }
+              } catch (uploadErr) {
+                item.status = 'ready';
+                item.progress = 100;
+                item.error = uploadErr instanceof Error ? uploadErr.message : 'TikTok upload failed.';
+              }
+            }
+          } else {
+            item.status = 'ready';
+            item.progress = 100;
+          }
+
+          succeeded = true;
+          break;
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+          // Clean up failed/cancelled project directory so repo/disk stays lightweight
+          await fs.rm(projDir, { recursive: true, force: true }).catch(() => {});
+
+          if (isJobCancelled(job, signal) || lastError.toLowerCase().includes('cancel')) {
+            wasCancelled = true;
+            break;
+          }
+
+          // Automatic "skip & replace" retry on audio 404 or incompatible MP3-only reciter
+          if (attempt < maxAttempts && poolData.reciters.length > job.items.length) {
+            const fakeSlots: PlannedSlot[] = job.items.map((it, idx) => ({
+              slotId: it.slotId,
+              accountId: it.accountId,
+              orderIndex: idx,
+              passage: it.passage,
+              reciter: it.reciter,
+              visualPreset: it.visualPreset,
+            }));
+            const mode = item.reciter.fullSurahOnly && !item.passage.isFullSurah ? 'reciter' : (attempt % 2 === 1 ? 'reciter' : 'verse');
+            const swapped = swapBatchSlot({
+              slots: fakeSlots,
+              slotId: item.slotId,
+              mode,
+              quranIndex,
+              reciters: poolData.reciters,
+              passages: allPassages,
+              history,
+              settings,
+            });
+            if (swapped[i]) {
+              item.reciter = swapped[i].reciter;
+              item.passage = swapped[i].passage;
             }
           }
-        } else {
-          item.status = 'ready';
-          item.progress = 100;
-        }
-
-        succeeded = true;
-        break;
-      } catch (err) {
-        lastError = err instanceof Error ? err.message : String(err);
-        // Clean up failed project directory so repo/disk stays lightweight
-        await fs.rm(projDir, { recursive: true, force: true }).catch(() => {});
-
-        // Automatic "skip & replace" retry on audio 404 or incompatible MP3-only reciter
-        if (attempt < maxAttempts && poolData.reciters.length > job.items.length) {
-          const fakeSlots: PlannedSlot[] = job.items.map((it, idx) => ({
-            slotId: it.slotId,
-            accountId: it.accountId,
-            orderIndex: idx,
-            passage: it.passage,
-            reciter: it.reciter,
-            visualPreset: it.visualPreset,
-          }));
-          const mode = item.reciter.fullSurahOnly && !item.passage.isFullSurah ? 'reciter' : (attempt % 2 === 1 ? 'reciter' : 'verse');
-          const swapped = swapBatchSlot({
-            slots: fakeSlots,
-            slotId: item.slotId,
-            mode,
-            quranIndex,
-            reciters: poolData.reciters,
-            passages: allPassages,
-            history,
-            settings,
-          });
-          if (swapped[i]) {
-            item.reciter = swapped[i].reciter;
-            item.passage = swapped[i].passage;
+        } finally {
+          // Always delete temp downloaded MP3/WAV files immediately after each render
+          for (const f of tempFilesToClean) {
+            await fs.unlink(f).catch(() => {});
           }
+          await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
         }
-      } finally {
-        // Always delete temp downloaded MP3/WAV files immediately after each render
-        for (const f of tempFilesToClean) {
-          await fs.unlink(f).catch(() => {});
-        }
-        await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
       }
+
+      if (wasCancelled || isJobCancelled(job, signal)) {
+        item.status = 'cancelled';
+        item.progress = 0;
+        item.error = 'Cancelled by user.';
+        item.updatedAt = new Date().toISOString();
+        break;
+      }
+
+      if (!succeeded) {
+        item.status = 'failed';
+        item.progress = 0;
+        item.error = lastError || 'Failed to render video after 5 attempts.';
+        item.updatedAt = new Date().toISOString();
+      }
+      job.updatedAt = new Date().toISOString();
     }
 
-    if (!succeeded) {
-      item.status = 'failed';
-      item.progress = 0;
-      item.error = lastError || 'Failed to render video after 5 attempts.';
-      item.updatedAt = new Date().toISOString();
+    if (isJobCancelled(job, signal)) {
+      const cancelNow = new Date().toISOString();
+      job.status = 'cancelled';
+      for (const it of job.items) {
+        if (
+          it.status === 'queued' ||
+          it.status === 'fetching_audio' ||
+          it.status === 'aligning' ||
+          it.status === 'rendering' ||
+          it.status === 'uploading'
+        ) {
+          it.status = 'cancelled';
+          it.progress = 0;
+          it.error = 'Cancelled by user.';
+          it.updatedAt = cancelNow;
+        }
+      }
+    } else if (job.completedVideos === job.totalVideos) {
+      job.status = 'completed';
+    } else if (job.completedVideos > 0) {
+      job.status = 'partial';
+    } else {
+      job.status = 'failed';
     }
     job.updatedAt = new Date().toISOString();
+  } finally {
+    batchControllers.delete(job.sessionId);
   }
-
-  if (job.completedVideos === job.totalVideos) {
-    job.status = 'completed';
-  } else if (job.completedVideos > 0) {
-    job.status = 'partial';
-  } else {
-    job.status = 'failed';
-  }
-  job.updatedAt = new Date().toISOString();
 }
 
 function splitEnglishWordsBalanced(englishText: string, ratio: number): [string, string] {
@@ -1013,7 +1317,7 @@ export function enforceFixedFontPhraseSplits(
       },
     });
     const tooWideAr = arWidth > maxArW && words.length >= 2;
-    const tooTallEn = layout.enLines.length > 3 && words.length >= 4 && seg.english.trim().split(/\s+/).length >= 6;
+    const tooTallEn = (layout.enLines.length > 4 || !layout.fitsScreen) && words.length >= 4 && seg.english.trim().split(/\s+/).length >= 6;
     // Enforce >= 1.7s total so neither resulting caption becomes a sub-0.85s flash.
     if ((!tooWideAr && !tooTallEn) || depth >= maxDepth || seg.end - seg.start < 1.7) {
       return [seg];

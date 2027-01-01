@@ -78,6 +78,7 @@ import {
   type VisualPresetId,
 } from './passage-picker.js';
 import {
+  cancelDailyBatchJob,
   getBatchJob,
   listBatchJobs,
   startDailyBatchJob,
@@ -1997,6 +1998,23 @@ app.get('/api/daily-batch/jobs/:sessionId', (req, res) => {
   const job = getBatchJob(sessionId);
   if (!job) return res.status(404).json({ error: 'Batch session not found.' });
   return res.json(job);
+});
+
+app.post('/api/daily-batch/jobs/:sessionId/cancel', (req, res) => {
+  if (!isAllowedMutationOrigin(req)) {
+    return res.status(403).json({ error: 'Forbidden origin.' });
+  }
+  const sessionId = String(req.params.sessionId || '').trim();
+  if (!sessionId) {
+    return res.status(400).json({ error: 'Missing batch session ID.' });
+  }
+  try {
+    const job = cancelDailyBatchJob(sessionId);
+    if (!job) return res.status(404).json({ error: 'Batch session not found.' });
+    return res.json(job);
+  } catch (err) {
+    return res.status(400).json({ error: err instanceof Error ? err.message : 'Could not cancel batch render.' });
+  }
 });
 
 app.use('/api', (req, res) => {

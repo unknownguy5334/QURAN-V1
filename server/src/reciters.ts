@@ -18,7 +18,7 @@ const RECITER_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 let cachedPool: { reciters: CleanReciter[]; fetchedAt: number } | null = null;
 
-// Verified timestamped chapter reciters (including explicit IDs requested)
+// Verified word-segmented chapter reciters (100% Quran.com segments=true verified; no Muallim or segment-less chapters)
 const VERIFIED_TIMESTAMPED_CHAPTER_RECITERS: Array<{ id: number; name: string; style: 'Murattal' | 'Mujawwad' }> = [
   { id: 1, name: 'AbdulBaset AbdulSamad', style: 'Mujawwad' },
   { id: 2, name: 'AbdulBaset AbdulSamad', style: 'Murattal' },
@@ -29,11 +29,9 @@ const VERIFIED_TIMESTAMPED_CHAPTER_RECITERS: Array<{ id: number; name: string; s
   { id: 7, name: 'Mishari Rashid al-Afasy', style: 'Murattal' },
   { id: 9, name: 'Mohamed Siddiq al-Minshawi', style: 'Murattal' },
   { id: 10, name: 'Saud ash-Shuraym', style: 'Murattal' },
-  { id: 12, name: 'Mahmoud Khalil Al-Husary', style: 'Murattal' },
   { id: 97, name: 'Yasser ad-Dussary', style: 'Murattal' },
-  { id: 104, name: 'Nasser Al Qatami', style: 'Murattal' },
-  { id: 159, name: 'Maher al-Muaiqly', style: 'Murattal' },
-  { id: 160, name: 'Bandar Baleela', style: 'Murattal' },
+  { id: 161, name: 'Khalifah At-Taniji', style: 'Murattal' },
+  { id: 170, name: 'Khalid Al-Jalil', style: 'Murattal' },
 ];
 
 // Ayah-by-ayah reciters that fill gaps like Minshawi Mujawwad & Tablawi
@@ -225,7 +223,7 @@ export async function getCleanHafsReciterPool(options: { fresh?: boolean } = {})
     for (const item of qcomChapters.chapter_reciters) {
       if (!item || typeof item.id !== 'number' || !item.name) continue;
       if (shouldExcludeReciter(item.name, item.style || '')) continue;
-      if (!tsIds.has(item.id) && item.id > 200) continue;
+      if (!tsIds.has(item.id)) continue;
       const style = normalizeReciterStyle(item.name, item.style);
       collected.push({
         id: `qcom-ts-${item.id}`,
